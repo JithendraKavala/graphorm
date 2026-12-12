@@ -99,7 +99,7 @@ public class ViewConnectionDataFetcher implements DataFetcher<Connection<Map<Str
             }
 
             for (FieldMetadata field : view.fields()) {
-                if (field.hasAuthRoles() && requested.contains(field.name())) {
+                if ((field.hasAuthRoles() || field.isPrivate()) && requested.contains(field.name())) {
                     SecurityPlannerInterceptor.verifyFieldAccess(view, List.of(field.name()), authorizer);
                 }
             }
@@ -169,7 +169,7 @@ public class ViewConnectionDataFetcher implements DataFetcher<Connection<Map<Str
         Integer totalCount = null;
         if (env.getSelectionSet() != null && env.getSelectionSet().contains("totalCount")) {
             SelectQuery.Builder countBuilder = viewBuilder.toSelectQueryBuilder();
-            SelectQuery countQuery = countBuilder.columns("COUNT(*) as cnt")
+            SelectQuery countQuery = countBuilder.column("COUNT(*)", "cnt")
                     .build();
             totalCount = executor.queryForObject(countQuery)
                     .map(m -> ((Number) m.get("cnt")).intValue())

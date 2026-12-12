@@ -123,11 +123,7 @@ public class ModelSingleDataFetcher implements DataFetcher<Map<String, Object>> 
                 return (Map<String, Object>) cached.get();
             }
             Optional<Map<String, Object>> row = executor.queryForObject(query);
-            Map<String, Object> normalized = row.map(r -> EntityRowNormalizer.normalize(r, model)).orElse(null);
-            Map<String, Object> result = normalized;
-            if (normalized != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-                result = ResponseAssembler.stripHidden(normalized, analyzed.hiddenDependencyFields());
-            }
+            Map<String, Object> result = row.map(r -> EntityRowNormalizer.normalize(r, model)).orElse(null);
             if (result != null) {
                 cm.put(cacheKey, result, model.cacheTtl(), model.cacheTags());
             }
@@ -136,9 +132,6 @@ public class ModelSingleDataFetcher implements DataFetcher<Map<String, Object>> 
 
         Optional<Map<String, Object>> row = executor.queryForObject(query);
         Map<String, Object> normalized = row.map(r -> EntityRowNormalizer.normalize(r, model)).orElse(null);
-        if (normalized != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-            return ResponseAssembler.stripHidden(normalized, analyzed.hiddenDependencyFields());
-        }
         return normalized;
     }
 

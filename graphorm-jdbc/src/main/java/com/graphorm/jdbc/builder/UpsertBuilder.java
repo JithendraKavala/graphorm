@@ -107,10 +107,18 @@ public final class UpsertBuilder {
         return this;
     }
 
-    public UpsertBuilder doUpdateSet(String column, Object value) {
+        public UpsertBuilder doUpdateSet(String column, Object value) {
         this.conflictAction = ConflictAction.DO_UPDATE;
         this.updateValues.put(column, value);
         return this;
+    }
+
+    public UpsertBuilder doUpdateSetExcluded(String column) {
+        return doUpdateSet(column, UpsertQuery.excludedColumn(column));
+    }
+
+    public UpsertBuilder doUpdateSetExcluded(String column, String excludedColumn) {
+        return doUpdateSet(column, UpsertQuery.excludedColumn(excludedColumn));
     }
 
     public UpsertBuilder doUpdate(Map<String, Object> updateValues) {
@@ -248,8 +256,8 @@ public final class UpsertBuilder {
                     Object val = entry.getValue();
                     String quotedCol = dialect.quoteIdentifier(col);
 
-                    if (val instanceof String str && str.toUpperCase().startsWith("EXCLUDED.")) {
-                        sql.append(quotedCol).append(" = ").append(val);
+                    if (val instanceof UpsertQuery.ExcludedColumn excluded) {
+                        sql.append(quotedCol).append(" = EXCLUDED.").append(dialect.quoteIdentifier(excluded.column()));
                     } else {
                         sql.append(quotedCol).append(" = ?");
                         parameters.add(val);

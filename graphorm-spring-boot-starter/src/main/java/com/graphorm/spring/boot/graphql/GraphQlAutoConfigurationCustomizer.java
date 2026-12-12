@@ -212,13 +212,13 @@ public class GraphQlAutoConfigurationCustomizer implements GraphQlSourceBuilderC
                 }
             }
 
-            if (existingIdx == -1) {
-                targetFields.add(genField);
-                modified = true;
-            } else if (!genField.getDirectives().isEmpty()) {
+            // Never re-add fields intentionally omitted from a user-supplied ObjectTypeDefinition.
+            // Only merge missing @auth / GraphORM directives onto fields that exist in targetObj.
+            if (existingIdx != -1 && !genField.getDirectives().isEmpty()) {
                 FieldDefinition existing = targetFields.get(existingIdx);
                 if (existing.getDirectives().isEmpty()) {
-                    targetFields.set(existingIdx, genField);
+                    FieldDefinition merged = existing.transform(b -> b.directives(genField.getDirectives()));
+                    targetFields.set(existingIdx, merged);
                     modified = true;
                 }
             }

@@ -203,6 +203,41 @@ class GraphOrmGraphQlRegistrarTest {
                 .isFalse();
     }
 
+    @Test
+    @DisplayName("register: accepts custom QueryExecutionEngine without JdbcExecutor")
+    void testRegistrarWorksWithNonJdbcExecutionEngine() {
+        com.graphorm.core.execution.QueryExecutionEngine customEngine = new com.graphorm.core.execution.QueryExecutionEngine() {
+            @Override public List<java.util.Map<String, Object>> executeSelect(com.graphorm.core.query.SelectQuery q) { return List.of(); }
+            @Override public java.util.Optional<java.util.Map<String, Object>> executeSelectOne(com.graphorm.core.query.SelectQuery q) { return java.util.Optional.empty(); }
+            @Override public int executeInsert(com.graphorm.core.query.InsertQuery q) { return 1; }
+            @Override public java.util.Optional<java.util.Map<String, Object>> executeInsertAndReturn(com.graphorm.core.query.InsertQuery q) { return java.util.Optional.of(java.util.Map.of("id", 1)); }
+            @Override public int executeUpdate(com.graphorm.core.query.UpdateQuery q) { return 1; }
+            @Override public java.util.Optional<java.util.Map<String, Object>> executeUpdateAndReturn(com.graphorm.core.query.UpdateQuery q) { return java.util.Optional.of(java.util.Map.of("id", 1)); }
+            @Override public int executeDelete(com.graphorm.core.query.DeleteQuery q) { return 1; }
+            @Override public int executeBatchInsert(com.graphorm.core.query.BatchInsertQuery q) { return 1; }
+            @Override public List<java.util.Map<String, Object>> executeBatchInsertAndReturn(com.graphorm.core.query.BatchInsertQuery q) { return List.of(); }
+        };
+
+        String sdl = """
+                type Student { id: ID! name: String! }
+                type StudentConnection { edges: [StudentEdge!]! totalCount: Int }
+                type StudentEdge { cursor: String! node: Student! }
+                input StudentInput { name: String! }
+                type Query { students: [Student!]! student(id: ID!): Student studentsConnection(first: Int): StudentConnection }
+                type Mutation { createStudent(input: StudentInput!): Student! updateStudent(id: ID!, input: StudentInput!): Student! deleteStudent(id: ID!): Boolean! }
+                """;
+        TypeDefinitionRegistry typeRegistry = new SchemaParser().parse(new StringReader(sdl));
+        GraphQLCodeRegistry.Builder codeRegistryBuilder = GraphQLCodeRegistry.newCodeRegistry();
+
+        GraphOrmGraphQlRegistrar registrar = new GraphOrmGraphQlRegistrar(modelRegistry, customEngine);
+        List<GraphQlOperationBinding> bindings = registrar.register(codeRegistryBuilder, typeRegistry);
+
+        assertThat(bindings).hasSize(6);
+        assertThat(codeRegistryBuilder.hasDataFetcher(FieldCoordinates.coordinates("Query", "students"))).isTrue();
+        assertThat(codeRegistryBuilder.hasDataFetcher(FieldCoordinates.coordinates("Mutation", "createStudent"))).isTrue();
+        assertThat(codeRegistryBuilder.hasDataFetcher(FieldCoordinates.coordinates("Query", "studentsConnection"))).isTrue();
+    }
+
     private static class DataSourceStub implements DataSource {
         @Override
         public Connection getConnection() throws SQLException {

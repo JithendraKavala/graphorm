@@ -10,9 +10,14 @@ import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.metadata.RelationMetadata;
 import com.graphorm.core.tenant.TenantContext;
 import com.graphorm.core.tenant.TenantPartitionKey;
+import com.graphorm.graphql.loader.BatchRelationDataLoader;
 import com.graphorm.graphql.loader.GraphOrmDataLoaderRegistryFactory;
+import com.graphorm.graphql.planner.AnalyzedSelectionSet;
+import com.graphorm.graphql.planner.SelectionSetAnalyzer;
+import com.graphorm.graphql.response.ResponseAssembler;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
+import com.graphorm.graphql.security.SecurityPlannerInterceptor;
 import com.graphorm.jdbc.relation.BatchRelationLoader;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
@@ -61,11 +66,12 @@ public class ModelRelationDataFetcher implements DataFetcher<Object> {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public Object get(DataFetchingEnvironment env) {
-        // Enforce target entity model-level authorization (P0.3)
+        // Enforce target entity model-level and field-level authorization (P0.3)
         EntityMetadata targetEntity = registry.findEntity(relation.targetModel()).orElse(null);
+        FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
         if (targetEntity != null && targetEntity.hasAuthRoles()) {
-            FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
             if (!authorizer.isAuthorized(targetEntity.authRoles())) {
                 log.warn("Access denied to relation target entity '{}' via '{}.{}'. Required roles: {}, user roles: {}",
                         targetEntity.name(), entity.name(), relation.relationName(), targetEntity.authRoles(), authorizer.getCurrentRoles());
@@ -75,6 +81,13 @@ public class ModelRelationDataFetcher implements DataFetcher<Object> {
                                 + "'. Required roles: " + targetEntity.authRoles()
                 );
             }
+        }
+
+        AnalyzedSelectionSet analyzed = targetEntity != null
+                ? SelectionSetAnalyzer.analyze(env, targetEntity, registry)
+                : null;
+        if (targetEntity != null && analyzed != null) {
+            SecurityPlannerInterceptor.verifyFieldAccess(targetEntity, analyzed.requestedScalarFields(), authorizer);
         }
 
         Object source = env.getSource();
@@ -108,12 +121,23 @@ public class ModelRelationDataFetcher implements DataFetcher<Object> {
         DataLoader<Object, Object> dataLoader = env.getDataLoader(loaderKey);
         if (dataLoader != null) {
             log.trace("Queuing DataLoader request for '{}.{}' with key: {}", entity.name(), relation.relationName(), effectiveKey);
-            return dataLoader.load(effectiveKey, env.getSelectionSet());
+            return dataLoader.load(effectiveKey, new BatchRelationDataLoader.RelationLoadContext(env.getSelectionSet(), authorizer));
         }
 
         log.debug("DataLoader '{}' not found in execution context; executing synchronously", loaderKey);
-        Map<Object, Object> results = batchRelationLoader.loadByKeys(entity, relation, List.of(effectiveKey), null);
-        return CompletableFuture.completedFuture(results.get(effectiveKey));
+        java.util.Collection<String> projectedFields = (analyzed != null && !analyzed.completeProjectedFields().isEmpty())
+                ? analyzed.completeProjectedFields()
+                : null;
+        Map<Object, Object> results = batchRelationLoader.loadByKeys(entity, relation, List.of(effectiveKey), projectedFields);
+        Object value = results.get(effectiveKey);
+        if (value != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
+            if (value instanceof Map<?, ?> mapVal) {
+                value = ResponseAssembler.stripHidden((Map<String, Object>) mapVal, analyzed.hiddenDependencyFields());
+            } else if (value instanceof List<?> listVal) {
+                value = ResponseAssembler.stripHiddenList((List<Map<String, Object>>) listVal, analyzed.hiddenDependencyFields());
+            }
+        }
+        return CompletableFuture.completedFuture(value);
     }
 
     private String extractTenantId(Object source, ModelMetadata entity) {

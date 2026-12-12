@@ -37,11 +37,18 @@ public final class SecurityPlannerInterceptor {
             return;
         }
 
-        FieldAuthorizer auth = authorizer != null ? authorizer : FieldAuthorizer.PERMIT_ALL;
+        FieldAuthorizer auth = authorizer != null ? authorizer : FieldAuthorizer.DENY_ALL;
 
         for (String fieldName : requestedFields) {
             if (entity.hasField(fieldName)) {
                 FieldMetadata field = entity.getField(fieldName);
+                if (field.isPrivate()) {
+                    log.warn("Access denied to @private field '{}.{}'", entity.name(), field.name());
+                    throw new AccessDeniedException(
+                            "ACCESS_DENIED",
+                            "Access denied to private field '" + field.name() + "' on '" + entity.name() + "'"
+                    );
+                }
                 if (field.hasAuthRoles()) {
                     List<String> required = field.authRoles();
                     if (!auth.isAuthorized(required)) {

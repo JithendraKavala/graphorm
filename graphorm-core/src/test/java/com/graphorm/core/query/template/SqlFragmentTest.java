@@ -70,4 +70,19 @@ class SqlFragmentTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Missing value for named parameter ':studentId'");
     }
+
+    @Test
+    @DisplayName("Should support dialect-aware identifier quoting without hardcoding double quotes")
+    void testDialectAwareIdentifierQuoting() {
+        String template = "SELECT {col:Student.name} FROM {table:Student} WHERE {col:Student.age} >= :minAge";
+        SqlFragment mysqlFragment = SqlFragment.compile(
+                template,
+                registry,
+                Map.of("minAge", 21),
+                ident -> "`" + ident.replace("`", "``") + "`"
+        );
+
+        assertThat(mysqlFragment.sql()).isEqualTo("SELECT `full_name` FROM `students` WHERE `age` >= ?");
+        assertThat(mysqlFragment.parameters()).containsExactly(21);
+    }
 }

@@ -228,8 +228,8 @@ public final class PostgresDatabaseIntrospector {
                 SELECT
                     kcu.table_name AS source_table,
                     kcu.column_name AS source_column,
-                    ccu.table_name AS target_table,
-                    ccu.column_name AS target_column,
+                    target_kcu.table_name AS target_table,
+                    target_kcu.column_name AS target_column,
                     tc.constraint_name,
                     rc.delete_rule,
                     rc.update_rule
@@ -237,12 +237,14 @@ public final class PostgresDatabaseIntrospector {
                 JOIN information_schema.key_column_usage kcu
                   ON tc.constraint_name = kcu.constraint_name
                  AND tc.table_schema = kcu.table_schema
+                 AND tc.table_name = kcu.table_name
                 JOIN information_schema.referential_constraints rc
                   ON tc.constraint_name = rc.constraint_name
-                 AND tc.table_schema = rc.constraint_schema
-                JOIN information_schema.constraint_column_usage ccu
-                  ON ccu.constraint_name = tc.constraint_name
-                 AND ccu.table_schema = tc.table_schema
+                 AND tc.constraint_schema = rc.constraint_schema
+                JOIN information_schema.key_column_usage target_kcu
+                  ON rc.unique_constraint_name = target_kcu.constraint_name
+                 AND rc.unique_constraint_schema = target_kcu.table_schema
+                 AND target_kcu.ordinal_position = COALESCE(kcu.position_in_unique_constraint, kcu.ordinal_position)
                 WHERE tc.table_schema = ?
                   AND tc.constraint_type = 'FOREIGN KEY'
                 ORDER BY kcu.table_name, kcu.ordinal_position

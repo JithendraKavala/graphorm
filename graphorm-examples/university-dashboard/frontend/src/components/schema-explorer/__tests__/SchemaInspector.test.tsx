@@ -45,4 +45,26 @@ describe('SchemaInspector Component', () => {
 
     expect(screen.getByText('@aggregate(count: "e.id")')).toBeInTheDocument();
   });
+
+  it('switches between view modes: schema, codegen, linter, and formatter', () => {
+    render(<SchemaInspector />);
+
+    // Codegen mode
+    const codegenBtn = screen.getByRole('button', { name: /Generated Java 21/i });
+    fireEvent.click(codegenBtn);
+    expect(screen.getByText(/public record StudentRecord/i)).toBeInTheDocument();
+    expect(screen.getByText(/UniversityClient/i)).toBeInTheDocument();
+
+    // Linter mode
+    const linterBtn = screen.getByRole('button', { name: /Linter/i });
+    fireEvent.click(linterBtn);
+    expect(screen.getByText(/LINT-001/i)).toBeInTheDocument();
+    expect(screen.getByText(/lacks an explicit @@index/i)).toBeInTheDocument();
+
+    // Formatter mode
+    const formatterBtn = screen.getByRole('button', { name: /Formatter/i });
+    fireEvent.click(formatterBtn);
+    expect(screen.getByText(/Canonical Formatter/i)).toBeInTheDocument();
+    expect(screen.getByText(/Idempotent Column Alignment/i)).toBeInTheDocument();
+  });
 });

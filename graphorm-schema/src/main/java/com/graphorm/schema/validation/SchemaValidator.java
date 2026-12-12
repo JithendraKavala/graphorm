@@ -57,8 +57,32 @@ public final class SchemaValidator {
     );
 
     private static final Pattern FORBIDDEN_SQL = Pattern.compile(
-            "\\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE)\\b",
+            "\\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|INTO|MERGE|CALL|DO|EXECUTE|EXEC|GRANT|REVOKE|VACUUM|COPY|ATTACH|PRAGMA)\\b",
             Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern READONLY_QUERY_START = Pattern.compile(
+            "^\\s*(?:SELECT|WITH)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Set<String> KNOWN_FIELD_ATTRIBUTES = Set.of(
+            "id", "unique", "default", "map", "relation", "index",
+            "aggregate", "expression", "auth", "injected", "version", "tenantId", "private"
+    );
+
+    private static final Set<String> KNOWN_MODEL_BLOCK_ATTRIBUTES = Set.of(
+            "id", "map", "unique", "index", "check", "schema",
+            "auth", "readonly", "expose", "tenant", "cached", "notify", "groupBy"
+    );
+
+    private static final Set<String> KNOWN_VIEW_BLOCK_ATTRIBUTES = Set.of(
+            "view", "map", "from", "leftJoin", "innerJoin", "groupBy",
+            "query", "auth", "expose", "cached", "notify"
+    );
+
+    private static final Set<String> KNOWN_ENUM_BLOCK_ATTRIBUTES = Set.of(
+            "map", "schema"
     );
 
     private SchemaValidator() {}
@@ -130,6 +154,14 @@ public final class SchemaValidator {
 
     private static void validateEnums(SchemaDocument document, List<Diagnostic> diagnostics) {
         for (EnumNode e : document.enums()) {
+            for (BlockAttributeNode attr : e.attributes()) {
+                if (!KNOWN_ENUM_BLOCK_ATTRIBUTES.contains(attr.name())) {
+                    diagnostics.add(Diagnostic.error(
+                            "Unknown block attribute '@@" + attr.name() + "' on enum '" + e.name() + "'",
+                            attr.position()
+                    ));
+                }
+            }
             if (e.values().isEmpty()) {
                 diagnostics.add(Diagnostic.error(
                         "Enum '" + e.name() + "' must declare at least one value",
@@ -157,6 +189,14 @@ public final class SchemaValidator {
 
     private static void validateModels(SchemaDocument document, List<Diagnostic> diagnostics) {
         for (ModelNode model : document.models()) {
+            for (BlockAttributeNode attr : model.attributes()) {
+                if (!KNOWN_MODEL_BLOCK_ATTRIBUTES.contains(attr.name())) {
+                    diagnostics.add(Diagnostic.error(
+                            "Unknown block attribute '@@" + attr.name() + "' on model '" + model.name() + "'",
+                            attr.position()
+                    ));
+                }
+            }
             if (model.hasAttribute("groupBy")) {
                 diagnostics.add(Diagnostic.error(
                         "Model '" + model.name() + "' cannot declare block @@groupBy. Group-by is only permitted on view models.",
@@ -622,6 +662,14 @@ public final class SchemaValidator {
 
     private static void validateViews(SchemaDocument document, List<Diagnostic> diagnostics) {
         for (ViewModelNode vm : document.viewModels()) {
+            for (BlockAttributeNode attr : vm.attributes()) {
+                if (!KNOWN_VIEW_BLOCK_ATTRIBUTES.contains(attr.name())) {
+                    diagnostics.add(Diagnostic.error(
+                            "Unknown block attribute '@@" + attr.name() + "' on view '" + vm.name() + "'",
+                            attr.position()
+                    ));
+                }
+            }
             // Validate view-level @cached / @@cached
             validateCachedAttribute(vm.name(), vm.cachedAttribute(), document, diagnostics);
             if (vm.isNotifyEnabled()) {
@@ -842,21 +890,150 @@ public final class SchemaValidator {
         }
 
         String sql = strNode.value().trim();
-        String normalized = sql.toUpperCase();
-        if (!normalized.startsWith("SELECT") && !normalized.startsWith("WITH")) {
+        SqlSanitizationResult sanitized = sanitizeSqlForValidation(sql);
+        if (sanitized.hasUnclosedComment()) {
+            diagnostics.add(Diagnostic.error(
+                    "View '" + vm.name() + "' @@query contains an unclosed SQL block comment",
+                    expr.position()
+            ));
+            return;
+        }
+        if (sanitized.hasSemicolon()) {
+            diagnostics.add(Diagnostic.error(
+                    "View '" + vm.name() + "' @@query must not contain semicolons or stacked SQL statements",
+                    expr.position()
+            ));
+        }
+
+        if (!READONLY_QUERY_START.matcher(sanitized.commentStripped()).find()) {
             diagnostics.add(Diagnostic.error(
                     "View '" + vm.name() + "' @@query must be a read-only query starting with SELECT or WITH",
                     expr.position()
             ));
         }
 
-        var matcher = FORBIDDEN_SQL.matcher(sql);
+        var matcher = FORBIDDEN_SQL.matcher(sanitized.commentAndLiteralStripped());
         if (matcher.find()) {
             diagnostics.add(Diagnostic.error(
                     "View '" + vm.name() + "' @@query contains forbidden DDL/DML statement: " + matcher.group(),
                     expr.position()
             ));
         }
+    }
+
+    private record SqlSanitizationResult(
+            String commentStripped,
+            String commentAndLiteralStripped,
+            boolean hasSemicolon,
+            boolean hasUnclosedComment
+    ) {}
+
+    private static SqlSanitizationResult sanitizeSqlForValidation(String sql) {
+        StringBuilder withoutComments = new StringBuilder(sql.length());
+        StringBuilder withoutCommentsOrLiterals = new StringBuilder(sql.length());
+        boolean hasSemicolon = false;
+        boolean inSingleQuote = false;
+        boolean inDoubleQuote = false;
+
+        int i = 0;
+        int len = sql.length();
+        while (i < len) {
+            char c = sql.charAt(i);
+            char next = (i + 1 < len) ? sql.charAt(i + 1) : '\0';
+
+            if (inSingleQuote) {
+                withoutComments.append(c);
+                if (c == '\'' && next == '\'') {
+                    withoutComments.append(next);
+                    i += 2;
+                } else if (c == '\'') {
+                    inSingleQuote = false;
+                    withoutCommentsOrLiterals.append('\'');
+                    i++;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+
+            if (inDoubleQuote) {
+                withoutComments.append(c);
+                withoutCommentsOrLiterals.append(c);
+                if (c == '"' && next == '"') {
+                    withoutComments.append(next);
+                    withoutCommentsOrLiterals.append(next);
+                    i += 2;
+                } else if (c == '"') {
+                    inDoubleQuote = false;
+                    i++;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+
+            if (c == '-' && next == '-') {
+                // Single-line SQL comment: skip to newline
+                i += 2;
+                while (i < len && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+                    i++;
+                }
+                withoutComments.append(' ');
+                withoutCommentsOrLiterals.append(' ');
+                continue;
+            }
+
+            if (c == '/' && next == '*') {
+                // Block SQL comment: skip to matching */
+                i += 2;
+                boolean closed = false;
+                while (i < len) {
+                    if (sql.charAt(i) == '*' && (i + 1 < len) && sql.charAt(i + 1) == '/') {
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    i++;
+                }
+                if (!closed) {
+                    return new SqlSanitizationResult(withoutComments.toString(), withoutCommentsOrLiterals.toString(), hasSemicolon, true);
+                }
+                withoutComments.append(' ');
+                withoutCommentsOrLiterals.append(' ');
+                continue;
+            }
+
+            if (c == '\'') {
+                inSingleQuote = true;
+                withoutComments.append(c);
+                withoutCommentsOrLiterals.append('\'');
+                i++;
+                continue;
+            }
+
+            if (c == '"') {
+                inDoubleQuote = true;
+                withoutComments.append(c);
+                withoutCommentsOrLiterals.append(c);
+                i++;
+                continue;
+            }
+
+            if (c == ';') {
+                hasSemicolon = true;
+            }
+
+            withoutComments.append(c);
+            withoutCommentsOrLiterals.append(c);
+            i++;
+        }
+
+        return new SqlSanitizationResult(
+                withoutComments.toString(),
+                withoutCommentsOrLiterals.toString(),
+                hasSemicolon,
+                false
+        );
     }
 
     private static void validateFromAttribute(
@@ -1003,6 +1180,29 @@ public final class SchemaValidator {
                 }
             }
 
+            // Validate unknown field attributes
+            for (FieldAttributeNode attr : field.attributes()) {
+                String attrName = attr.name();
+                if (!KNOWN_FIELD_ATTRIBUTES.contains(attrName)
+                        && !"db".equals(attrName)
+                        && !attrName.startsWith("db.")) {
+                    diagnostics.add(Diagnostic.error(
+                            "Unknown field attribute '@" + attrName + "' on field '" + field.name() + "' in '" + containerName + "'",
+                            attr.position()
+                    ));
+                }
+            }
+
+            // Validate @private attribute
+            field.privateAttribute().ifPresent(privAttr -> {
+                if (!privAttr.arguments().isEmpty()) {
+                    diagnostics.add(Diagnostic.error(
+                            "Directive @private on field '" + field.name() + "' in '" + containerName + "' does not accept arguments",
+                            privAttr.position()
+                    ));
+                }
+            });
+
             // Validate @auth if present on field
             validateAuthAttribute(containerName + "." + field.name(), field.authAttribute(), diagnostics, false);
 
@@ -1018,6 +1218,12 @@ public final class SchemaValidator {
                     && !document.containsEnum(typeName)) {
                 diagnostics.add(Diagnostic.error(
                         "Unknown type '" + typeName + "' for field '" + field.name() + "' in '" + containerName + "'",
+                        field.type().position()
+                ));
+            } else if (field.isList() && !document.containsModel(typeName) && !field.isPrimaryKey() && !field.isTenantId()) {
+                diagnostics.add(Diagnostic.error(
+                        "List type '" + typeName + "[]' for field '" + field.name() + "' in '" + containerName
+                                + "' is not supported; list syntax '[]' is only valid on model relation fields",
                         field.type().position()
                 ));
             }

@@ -77,13 +77,23 @@ class SqliteDialectTest {
         }
 
         @Test
-        @DisplayName("Should throw on null or blank identifier")
+        @DisplayName("Should throw on null, blank, expression bypasses, and invalid dot-separated identifiers")
         void shouldRejectNullOrBlankIdentifier() {
+            assertThat(dialect.quoteIdentifier("\"a.b\"")).isEqualTo("\"a.b\"");
+            assertThat(dialect.quoteIdentifier("COUNT(e.id)")).isEqualTo("COUNT(e.id)");
             assertThatThrownBy(() -> dialect.quoteIdentifier(null))
                     .isInstanceOf(NullPointerException.class);
             assertThatThrownBy(() -> dialect.quoteIdentifier(""))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> dialect.quoteIdentifier("   "))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("COUNT(1) UNION SELECT * FROM users WHERE (1=1)"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("."))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier(".a"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("a."))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }

@@ -540,4 +540,32 @@ class SchemaToMetadataTransformerTest {
         assertThat(model.getField("curTs").defaultValueDefinition()).isEqualTo(new DefaultValue.ExpressionValue("CURRENT_TIMESTAMP"));
         assertThat(model.getField("uuid").defaultValueDefinition()).isEqualTo(new DefaultValue.ExpressionValue("gen_random_uuid()"));
     }
+
+    @Test
+    @DisplayName("Should map Decimal, Date, Time, and UUID built-in scalars to BigDecimal, LocalDate, LocalTime, UUID")
+    void shouldMapDecimalDateTimeAndUuidTypes() {
+        String schema = """
+                model TypedRecord {
+                    id        UUID     @id
+                    amount    Decimal
+                    birthDate Date?
+                    alarmTime Time?
+                }
+                """;
+        ModelRegistry registry = SchemaToMetadataTransformer.transform(schema);
+        ModelMetadata model = registry.getModel("TypedRecord");
+
+        assertThat(model.getField("id").javaType()).isEqualTo(java.util.UUID.class);
+        assertThat(model.getField("amount").javaType()).isEqualTo(java.math.BigDecimal.class);
+        assertThat(model.getField("birthDate").javaType()).isEqualTo(java.time.LocalDate.class);
+        assertThat(model.getField("alarmTime").javaType()).isEqualTo(java.time.LocalTime.class);
+    }
+
+    @Test
+    @DisplayName("Parser facade should safely handle syntax or AST errors without UnsupportedOperationException")
+    void shouldHandleParseAndAstErrorsSafely() {
+        var res = com.graphorm.schema.parser.GraphOrmParserFacade.parseWithDiagnostics("model Bad { @@@ }", "schema.graphorm");
+        assertThat(res.hasErrors()).isTrue();
+        assertThat(res.diagnostics()).isNotEmpty();
+    }
 }

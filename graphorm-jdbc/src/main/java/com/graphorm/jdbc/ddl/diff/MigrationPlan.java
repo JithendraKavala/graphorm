@@ -99,10 +99,12 @@ public final class MigrationPlan {
                     statements.add(dialect.buildAlterColumnNullabilitySql(tableName, colDiff.columnName(), colDiff.newColumn().isNullable()));
                 }
                 if (colDiff.defaultValueChanged()) {
-                    if (colDiff.newColumn().defaultValue() == null || colDiff.newColumn().defaultValue().isBlank()) {
+                    ColumnDefinition newCol = colDiff.newColumn();
+                    String renderedDefault = dialect.renderColumnDefault(newCol);
+                    if (renderedDefault == null || renderedDefault.isBlank()) {
                         statements.add(dialect.buildDropColumnDefaultSql(tableName, colDiff.columnName()));
                     } else {
-                        statements.add(dialect.buildAlterColumnDefaultSql(tableName, colDiff.columnName(), colDiff.newColumn().defaultValue()));
+                        statements.add(dialect.buildAlterColumnDefaultSql(tableName, colDiff.columnName(), renderedDefault));
                     }
                 }
             }

@@ -2,6 +2,8 @@ package com.graphorm.jdbc.migration;
 
 import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.jdbc.ddl.DatabaseSchema;
+import com.graphorm.jdbc.ddl.diff.DestructiveChange;
+import com.graphorm.jdbc.ddl.diff.DestructiveChangeDetector;
 import com.graphorm.jdbc.ddl.diff.MigrationPlan;
 import com.graphorm.jdbc.ddl.diff.SchemaDiff;
 import com.graphorm.jdbc.ddl.diff.SchemaDiffer;
@@ -166,16 +168,24 @@ public final class MigrationManager {
                     long start = System.currentTimeMillis();
 
                     conn.setAutoCommit(false);
+                    long duration;
                     try (Statement stmt = conn.createStatement()) {
                         stmt.execute(file.content());
-                    } catch (SQLException e) {
-                        conn.rollback();
+                        duration = System.currentTimeMillis() - start;
+                        ledger.recordMigration(conn, file.name(), file.checksum(), duration);
+                        conn.commit();
+                    } catch (SQLException | RuntimeException e) {
+                        try {
+                            conn.rollback();
+                        } catch (SQLException rbEx) {
+                            e.addSuppressed(rbEx);
+                            log.warn("Rollback failed for migration '{}': {}", file.name(), rbEx.getMessage(), rbEx);
+                        }
+                        if (e instanceof MigrationException me) {
+                            throw me;
+                        }
                         throw new MigrationException("Failed to apply migration '" + file.name() + "': " + e.getMessage(), e);
                     }
-
-                    long duration = System.currentTimeMillis() - start;
-                    ledger.recordMigration(conn, file.name(), file.checksum(), duration);
-                    conn.commit();
 
                     appliedNames.add(file.name());
                     log.info("Successfully applied migration '{}' in {}ms", file.name(), duration);
@@ -222,6 +232,25 @@ public final class MigrationManager {
      */
     public Optional<Path> generate(String migrationName, Path migrationsDir, ModelRegistry targetRegistry,
                                   Connection conn, String schemaName) throws SQLException, IOException {
+        return generate(migrationName, migrationsDir, targetRegistry, conn, schemaName, true);
+    }
+
+    /**
+     * Automatically diffs the baseline against the target ModelRegistry and generates a new migration file,
+     * checking for destructive schema alterations via {@link DestructiveChangeDetector}.
+     *
+     * @param migrationName    human-readable migration description (e.g. "add_users")
+     * @param migrationsDir    directory to store migration scripts
+     * @param targetRegistry   desired schema state
+     * @param conn             active JDBC connection (or null if generating from scratch)
+     * @param schemaName       schema name (e.g. "public")
+     * @param allowDestructive if false, throws {@link MigrationException} when destructive changes are present
+     * @return path to generated migration.sql, or empty if no changes detected
+     * @throws SQLException if catalog introspection fails
+     * @throws IOException  if file writing fails
+     */
+    public Optional<Path> generate(String migrationName, Path migrationsDir, ModelRegistry targetRegistry,
+                                  Connection conn, String schemaName, boolean allowDestructive) throws SQLException, IOException {
         Objects.requireNonNull(migrationName, "Migration name must not be null");
         Objects.requireNonNull(migrationsDir, "migrationsDir must not be null");
         Objects.requireNonNull(targetRegistry, "targetRegistry must not be null");
@@ -242,24 +271,63 @@ public final class MigrationManager {
             return Optional.empty();
         }
 
+        List<DestructiveChange> destructive = DestructiveChangeDetector.detect(diff);
+        if (!destructive.isEmpty()) {
+            if (!allowDestructive) {
+                String details = destructive.stream()
+                        .map(DestructiveChange::description)
+                        .collect(java.util.stream.Collectors.joining("; "));
+                throw new MigrationException("Destructive schema changes detected and blocked: " + details);
+            }
+            for (DestructiveChange dc : destructive) {
+                log.warn("Destructive migration change detected: [{}] {}", dc.type(), dc.description());
+            }
+        }
+
         List<String> statements = MigrationPlan.generateSql(diff, dialect);
         if (statements.isEmpty()) {
             return Optional.empty();
         }
 
-        String timestamp = LocalDateTime.now().format(TIMESTAMP_FORMATTER);
+        Files.createDirectories(migrationsDir);
         String cleanName = sanitizeName(migrationName);
-        String folderName = timestamp + "_" + cleanName;
+        String folderName = allocateUniqueMigrationFolder(migrationsDir, cleanName);
 
         Path migrationFolder = migrationsDir.resolve(folderName);
         Files.createDirectories(migrationFolder);
 
         Path scriptFile = migrationFolder.resolve("migration.sql");
-        String content = String.join("\n\n", statements) + "\n";
-        Files.writeString(scriptFile, content);
+        StringBuilder content = new StringBuilder();
+        if (!destructive.isEmpty()) {
+            for (DestructiveChange dc : destructive) {
+                content.append("-- WARNING [").append(dc.type()).append("]: ")
+                        .append(dc.description()).append("\n");
+            }
+            content.append("\n");
+        }
+        content.append(String.join("\n\n", statements)).append("\n");
+        Files.writeString(scriptFile, content.toString());
 
         log.info("Generated migration script at: {}", scriptFile);
         return Optional.of(scriptFile);
+    }
+
+    private String allocateUniqueMigrationFolder(Path migrationsDir, String cleanName) throws IOException {
+        LocalDateTime candidateTime = LocalDateTime.now();
+        for (int attempt = 0; attempt < 10_000; attempt++) {
+            String ts = candidateTime.plusSeconds(attempt).format(TIMESTAMP_FORMATTER);
+            String prefix = ts + "_";
+            boolean prefixUsed;
+            try (var stream = Files.list(migrationsDir)) {
+                prefixUsed = stream
+                        .map(p -> p.getFileName().toString())
+                        .anyMatch(name -> name.startsWith(prefix));
+            }
+            if (!prefixUsed) {
+                return ts + "_" + cleanName;
+            }
+        }
+        throw new IOException("Unable to allocate unique migration timestamp folder in " + migrationsDir);
     }
 
     private String sanitizeName(String raw) {

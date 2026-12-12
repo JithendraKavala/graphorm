@@ -373,9 +373,6 @@ public final class SelectBuilder {
     }
 
     private String renderExpression(String expression) {
-        if (expression.equals("*") || expression.contains("(") || expression.contains(" ") || expression.startsWith("\"")) {
-            return expression;
-        }
         return dialect.quoteIdentifier(expression);
     }
 }

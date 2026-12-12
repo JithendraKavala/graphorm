@@ -72,7 +72,8 @@ public final class SelectionSetAnalyzer {
                     children = extractTree(field.getSelectionSet());
                 }
 
-                tree.put(fieldName, FieldTreeNode.of(fieldName, alias, field.getArguments(), children));
+                FieldTreeNode node = FieldTreeNode.of(fieldName, alias, field.getArguments(), children);
+                tree.put(node.resultKey(), node);
             }
         }
 
@@ -135,21 +136,27 @@ public final class SelectionSetAnalyzer {
         }
 
         // 1. Separate direct scalar fields and relations
-        for (Map.Entry<String, FieldTreeNode> entry : tree.entrySet()) {
-            String fieldName = entry.getKey();
-            FieldTreeNode node = entry.getValue();
+        for (FieldTreeNode node : tree.values()) {
+            String fieldName = node.name();
 
             if (isRelationField(entity, fieldName)) {
-                requestedRelations.put(fieldName, node);
+                FieldTreeNode existing = requestedRelations.get(fieldName);
+                if (existing == null) {
+                    requestedRelations.put(fieldName, node);
+                } else {
+                    Map<String, FieldTreeNode> mergedChildren = new LinkedHashMap<>(existing.children());
+                    mergedChildren.putAll(node.children());
+                    requestedRelations.put(fieldName, FieldTreeNode.of(
+                            existing.name(), existing.alias(), existing.arguments(), mergedChildren
+                    ));
+                }
             } else if (entity.hasField(fieldName)) {
                 FieldMetadata field = entity.getField(fieldName);
-                requestedScalarFields.add(fieldName);
-
-                // If user provided a client alias, preserve it
-                String alias = node.alias() != null && !node.alias().equals(field.dbColumnName())
-                        ? node.alias()
-                        : null;
-                projectedColumns.add(ProjectedColumn.of(field.dbColumnName(), alias));
+                if (requestedScalarFields.add(fieldName)) {
+                    // Always project under canonical field name so EntityRowNormalizer and GraphQL PropertyDataFetcher resolve all client aliases
+                    String colAlias = !field.name().equals(field.dbColumnName()) ? field.name() : null;
+                    projectedColumns.add(ProjectedColumn.of(field.dbColumnName(), colAlias));
+                }
             }
         }
 

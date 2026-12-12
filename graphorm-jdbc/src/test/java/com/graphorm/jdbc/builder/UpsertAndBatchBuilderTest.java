@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("UpsertBuilder and BatchInsertBuilder Tests")
 class UpsertAndBatchBuilderTest {
@@ -104,5 +105,41 @@ class UpsertAndBatchBuilderTest {
         assertThat(boundSql.sql()).contains("VALUES (?, ?), (?, ?)");
         assertThat(boundSql.sql()).endsWith("RETURNING *");
         assertThat(boundSql.parameters()).hasSize(4);
+    }
+
+    @Test
+    @DisplayName("Parameterizes user string starting with EXCLUDED. and uses dialect quoting for ExcludedColumn")
+    void testUpsertExcludedColumnAndInjectionPrevention() {
+        // String literal starting with "EXCLUDED." must NEVER be interpolated as raw SQL
+        UpsertQuery stringLiteralQuery = UpsertQuery.into("users")
+                .value("email", "a@b.com")
+                .value("bio", "EXCLUDED.bio; DROP TABLE users;--")
+                .onConflict("email")
+                .doUpdateSet("bio", "EXCLUDED.bio; DROP TABLE users;--")
+                .build();
+
+        BoundSql boundLiteral = dialect.buildUpsertSql(stringLiteralQuery);
+        assertThat(boundLiteral.sql()).isEqualTo(
+                "INSERT INTO \"users\" (\"email\", \"bio\") VALUES (?, ?) " +
+                        "ON CONFLICT (\"email\") DO UPDATE SET \"bio\" = ?"
+        );
+        assertThat(boundLiteral.parameters()).containsExactly(
+                "a@b.com", "EXCLUDED.bio; DROP TABLE users;--", "EXCLUDED.bio; DROP TABLE users;--"
+        );
+
+        // Typed ExcludedColumn renders safe dialect-quoted EXCLUDED."col"
+        UpsertQuery typedQuery = UpsertQuery.into("users")
+                .value("email", "a@b.com")
+                .value("name", "Alice")
+                .onConflict("email")
+                .doUpdateSetExcluded("name")
+                .build();
+
+        BoundSql boundTyped = dialect.buildUpsertSql(typedQuery);
+        assertThat(boundTyped.sql()).isEqualTo(
+                "INSERT INTO \"users\" (\"email\", \"name\") VALUES (?, ?) " +
+                        "ON CONFLICT (\"email\") DO UPDATE SET \"name\" = EXCLUDED.\"name\""
+        );
+        assertThat(boundTyped.parameters()).containsExactly("a@b.com", "Alice");
     }
 }

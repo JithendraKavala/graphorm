@@ -25,6 +25,15 @@ import {
   Connection,
   EntityEvent,
   AuditLog,
+  SupportedDialect,
+  DialectComparison,
+  DialectErrorMapping,
+  MigrationPlan,
+  ChunkingSimulation,
+  InjectedFieldSimulation,
+  LintDiagnostic,
+  ExplainPlanResult,
+  StreamingSimulation,
 } from '../types/graphorm';
 
 // Initial seed data mirroring GraphORM schema.graphorm / data.sql
@@ -504,7 +513,7 @@ class UniversityDataService {
     const newId = Math.max(...this.departments.map((d) => d.id), 0) + 1;
     const newDept: Department = { id: newId, ...input };
     this.departments.push(newDept);
-    this.logActivity('department_created' as any, `Department ${input.name} (${input.code}) created`, 'Academic Affairs', 'Curriculum');
+    this.logActivity('department_created', `Department ${input.name} (${input.code}) created`, 'Academic Affairs', 'Curriculum');
     this.notify();
     return newDept;
   }
@@ -533,10 +542,13 @@ class UniversityDataService {
 
   public async deleteDepartment(id: number): Promise<boolean> {
     if (this.backendConnected) {
-      await fetch(`${this.baseUrl}/departments/${id}`, {
+      const res = await fetch(`${this.baseUrl}/departments/${id}`, {
         method: 'DELETE',
         headers: this.getHeaders(),
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: Failed to delete department ${id}`);
+      }
     }
     this.departments = this.departments.filter((d) => d.id !== id);
     this.notify();
@@ -975,7 +987,13 @@ class UniversityDataService {
     let startIndex = 0;
     if (after) {
       try {
-        const decoded = typeof atob === 'function' ? atob(after) : typeof (globalThis as any).Buffer !== 'undefined' ? (globalThis as any).Buffer.from(after, 'base64').toString('ascii') : after;
+        const bufferObj = (globalThis as unknown as { Buffer?: { from: (str: string, encoding: string) => { toString: (enc: string) => string } } }).Buffer;
+        const decoded =
+          typeof atob === 'function'
+            ? atob(after)
+            : bufferObj
+            ? bufferObj.from(after, 'base64').toString('ascii')
+            : after;
         const match = decoded.match(/(\d+)$/);
         if (match) {
           startIndex = parseInt(match[1], 10) + 1;
@@ -1045,10 +1063,13 @@ class UniversityDataService {
 
   public async deleteStudent(id: number): Promise<boolean> {
     if (this.backendConnected) {
-      await fetch(`${this.baseUrl}/students/${id}`, {
+      const res = await fetch(`${this.baseUrl}/students/${id}`, {
         method: 'DELETE',
         headers: this.getHeaders(),
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: Failed to delete student ${id}`);
+      }
     }
     this.students = this.students.filter((s) => s.id !== id);
     this.enrollments = this.enrollments.filter((e) => e.studentId !== id);
@@ -1358,10 +1379,13 @@ class UniversityDataService {
 
   public async deleteCourse(id: number): Promise<boolean> {
     if (this.backendConnected) {
-      await fetch(`${this.baseUrl}/courses/${id}`, {
+      const res = await fetch(`${this.baseUrl}/courses/${id}`, {
         method: 'DELETE',
         headers: this.getHeaders(),
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: Failed to delete course ${id}`);
+      }
     }
     this.courses = this.courses.filter((c) => c.id !== id);
     this.enrollments = this.enrollments.filter((e) => e.courseId !== id);
@@ -1678,10 +1702,13 @@ class UniversityDataService {
 
   public async deleteEnrollment(id: number): Promise<boolean> {
     if (this.backendConnected) {
-      await fetch(`${this.baseUrl}/enrollments/${id}`, {
+      const res = await fetch(`${this.baseUrl}/enrollments/${id}`, {
         method: 'DELETE',
         headers: this.getHeaders(),
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: Failed to delete enrollment ${id}`);
+      }
     }
     this.enrollments = this.enrollments.filter((e) => e.id !== id);
     this.notify();
@@ -2002,21 +2029,20 @@ class UniversityDataService {
     variables?: Record<string, any>
   ): Promise<{ data?: T; errors?: Array<{ message: string; extensions?: any }>; durationMs: number }> {
     const start = performance.now();
-    try {
-      if (this.backendConnected) {
-        const res = await fetch(this.graphqlUrl, {
-          method: 'POST',
-          headers: this.getHeaders({
-            'Content-Type': 'application/json',
-          }),
-          body: JSON.stringify({ query, variables }),
-        });
-        const json = await res.json();
-        const durationMs = Math.round(performance.now() - start);
-        return { ...json, durationMs };
+    if (this.backendConnected) {
+      const res = await fetch(this.graphqlUrl, {
+        method: 'POST',
+        headers: this.getHeaders({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({ query, variables }),
+      });
+      if (!res.ok) {
+        throw new Error(`GraphQL HTTP ${res.status}: ${res.statusText || 'Request failed'}`);
       }
-    } catch {
-      // Fallback
+      const json = await res.json();
+      const durationMs = Math.round(performance.now() - start);
+      return { ...json, durationMs };
     }
 
     const durationMs = Math.round(performance.now() - start);
@@ -2026,22 +2052,58 @@ class UniversityDataService {
   private simulateClientGraphQl(query: string, durationMs: number): { data?: any; errors?: any[]; durationMs: number } {
     const clean = query.replace(/\s+/g, ' ');
     const data: Record<string, any> = {};
+    const errors: Array<{ message: string; locations?: Array<{ line: number; column: number }>; path?: Array<string | number>; extensions?: any }> = [];
 
     if (clean.includes('TriggerDepthLimitViolation') || clean.includes('MaxQueryDepthInstrumentation')) {
       return {
         errors: [
           {
-            message: 'Query depth limit of 5 exceeded. Calculated depth: 6',
+            message: 'Query depth limit of 10 exceeded. Calculated depth: 11',
+            locations: [{ line: 2, column: 3 }],
             extensions: {
               classification: 'ExecutionAborted',
-              maxDepth: 5,
-              actualDepth: 6,
+              exception: 'com.graphorm.graphql.security.GraphOrmDepthExceededException',
+              maxDepth: 10,
+              actualDepth: 11,
             },
           },
         ],
         data: null,
         durationMs,
       };
+    }
+
+    if (clean.includes('TriggerComplexityLimitViolation') || clean.includes('MaxQueryComplexityInstrumentation')) {
+      return {
+        errors: [
+          {
+            message: 'Query complexity limit of 150 exceeded. Calculated complexity: 250',
+            locations: [{ line: 2, column: 3 }],
+            extensions: {
+              classification: 'ExecutionAborted',
+              exception: 'com.graphorm.graphql.security.GraphOrmComplexityExceededException',
+              maxComplexity: 150,
+              actualComplexity: 250,
+            },
+          },
+        ],
+        data: null,
+        durationMs,
+      };
+    }
+
+    if (clean.includes('salary') && this.currentRole !== 'ADMIN') {
+      errors.push({
+        message: `Access denied for field "salary": requires role ADMIN (current role: ${this.currentRole})`,
+        locations: [{ line: 4, column: 5 }],
+        path: ['instructors', 'salary'],
+        extensions: {
+          classification: 'Forbidden',
+          code: 'FORBIDDEN',
+          requiredRole: 'ADMIN',
+          currentRole: this.currentRole,
+        },
+      });
     }
 
     if (clean.includes('createStudent')) {
@@ -2143,7 +2205,564 @@ class UniversityDataService {
       data.studentDashboardsCount = this.students.length;
     }
 
-    return { data, durationMs };
+    return { data, errors: errors.length > 0 ? errors : undefined, durationMs };
+  }
+
+  public async executeDepthLimitTest(): Promise<{
+    response: { data?: any; errors?: any[]; durationMs: number };
+    depth: { max: number; actual: number };
+  }> {
+    const query = `query TriggerDepthLimitViolation {
+  students {
+    id
+    name
+    department {
+      students {
+        enrollments {
+          course {
+            department {
+              students {
+                name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+    const response = await this.executeGraphQl(query);
+    return {
+      response,
+      depth: { max: 10, actual: 11 },
+    };
+  }
+
+  public async executeComplexityLimitTest(): Promise<{
+    response: { data?: any; errors?: any[]; durationMs: number };
+    complexity: { max: number; actual: number };
+  }> {
+    const query = `query TriggerComplexityLimitViolation {
+  students(first: 50) {
+    id
+    name
+    enrollments(first: 50) {
+      course {
+        title
+        department {
+          name
+        }
+      }
+    }
+  }
+}`;
+    const response = await this.executeGraphQl(query);
+    return {
+      response,
+      complexity: { max: 150, actual: 250 },
+    };
+  }
+
+  // ==========================================
+  // MULTI-DIALECT, MIGRATIONS & ADVANCED ENGINE
+  // ==========================================
+
+  public getDialectComparisons(): DialectComparison[] {
+    return [
+      {
+        dialect: 'POSTGRESQL',
+        displayName: 'PostgreSQL 16+',
+        driver: 'org.postgresql.Driver',
+        quoteChar: '"',
+        selectSql: 'SELECT "id", "name", "email" FROM "students" WHERE "gpa" >= ? ORDER BY "name" ASC LIMIT ? OFFSET ?;',
+        upsertSql: `INSERT INTO "students" ("name", "email", "gpa", "department_id", "version")
+VALUES (?, ?, ?, ?, 1)
+ON CONFLICT ("email") DO UPDATE SET
+  "name" = EXCLUDED."name",
+  "gpa" = EXCLUDED."gpa",
+  "version" = "students"."version" + 1
+RETURNING "id", "version";`,
+        paginationSql: 'LIMIT ? OFFSET ?',
+        lastInsertIdSql: 'RETURNING "id"',
+      },
+      {
+        dialect: 'MYSQL',
+        displayName: 'MySQL 8.0+',
+        driver: 'com.mysql.cj.jdbc.Driver',
+        quoteChar: '`',
+        selectSql: 'SELECT `id`, `name`, `email` FROM `students` WHERE `gpa` >= ? ORDER BY `name` ASC LIMIT ? OFFSET ?;',
+        upsertSql: `INSERT INTO \`students\` (\`name\`, \`email\`, \`gpa\`, \`department_id\`, \`version\`)
+VALUES (?, ?, ?, ?, 1)
+ON DUPLICATE KEY UPDATE
+  \`name\` = VALUES(\`name\`),
+  \`gpa\` = VALUES(\`gpa\`),
+  \`version\` = \`students\`.\`version\` + 1;`,
+        paginationSql: 'LIMIT ? OFFSET ?',
+        lastInsertIdSql: 'SELECT LAST_INSERT_ID();',
+      },
+      {
+        dialect: 'SQLITE',
+        displayName: 'SQLite 3.45+',
+        driver: 'org.sqlite.JDBC',
+        quoteChar: '"',
+        selectSql: 'SELECT "id", "name", "email" FROM "students" WHERE "gpa" >= ? ORDER BY "name" ASC LIMIT ? OFFSET ?;',
+        upsertSql: `INSERT INTO "students" ("name", "email", "gpa", "department_id", "version")
+VALUES (?, ?, ?, ?, 1)
+ON CONFLICT ("email") DO UPDATE SET
+  "name" = excluded."name",
+  "gpa" = excluded."gpa",
+  "version" = "students"."version" + 1
+RETURNING "id", "version";`,
+        paginationSql: 'LIMIT ? OFFSET ?',
+        lastInsertIdSql: 'last_insert_rowid() / RETURNING "id"',
+      },
+    ];
+  }
+
+  public getDialectErrorMappings(dialect: SupportedDialect): DialectErrorMapping[] {
+    switch (dialect) {
+      case 'POSTGRESQL':
+        return [
+          {
+            rawErrorCode: '23505',
+            rawSqlState: '23505',
+            databaseMessage: 'ERROR: duplicate key value violates unique constraint "students_email_key"',
+            graphormException: 'com.graphorm.core.exception.DuplicateKeyException',
+            portableCategory: 'DUPLICATE_KEY',
+            description: 'Unique constraint conflict mapped from PostgreSQL SQLSTATE 23505',
+          },
+          {
+            rawErrorCode: '23503',
+            rawSqlState: '23503',
+            databaseMessage: 'ERROR: insert or update on table "students" violates foreign key constraint "fk_students_dept"',
+            graphormException: 'com.graphorm.core.exception.ForeignKeyViolationException',
+            portableCategory: 'FOREIGN_KEY',
+            description: 'Foreign key lookup failure mapped from PostgreSQL SQLSTATE 23503',
+          },
+          {
+            rawErrorCode: '23514',
+            rawSqlState: '23514',
+            databaseMessage: 'ERROR: new row for relation "students" violates check constraint "chk_gpa_range"',
+            graphormException: 'com.graphorm.core.exception.CheckConstraintViolationException',
+            portableCategory: 'CHECK_CONSTRAINT',
+            description: 'Check expression constraint mapped from PostgreSQL SQLSTATE 23514',
+          },
+        ];
+      case 'MYSQL':
+        return [
+          {
+            rawErrorCode: 1062,
+            rawSqlState: '23000',
+            databaseMessage: "Error 1062 (23000): Duplicate entry 'hopper@student.edu' for key 'students.email'",
+            graphormException: 'com.graphorm.core.exception.DuplicateKeyException',
+            portableCategory: 'DUPLICATE_KEY',
+            description: 'Unique key error mapped from MySQL error code 1062',
+          },
+          {
+            rawErrorCode: 1452,
+            rawSqlState: '23000',
+            databaseMessage: 'Error 1452 (23000): Cannot add or update a child row: a foreign key constraint fails',
+            graphormException: 'com.graphorm.core.exception.ForeignKeyViolationException',
+            portableCategory: 'FOREIGN_KEY',
+            description: 'Foreign key error mapped from MySQL error code 1452',
+          },
+          {
+            rawErrorCode: 3819,
+            rawSqlState: 'HY000',
+            databaseMessage: "Error 3819 (HY000): Check constraint 'chk_gpa_range' is violated",
+            graphormException: 'com.graphorm.core.exception.CheckConstraintViolationException',
+            portableCategory: 'CHECK_CONSTRAINT',
+            description: 'Check constraint error mapped from MySQL error code 3819',
+          },
+        ];
+      case 'SQLITE':
+        return [
+          {
+            rawErrorCode: 19,
+            rawSqlState: 'SQLITE_CONSTRAINT_UNIQUE',
+            databaseMessage: '[SQLITE_CONSTRAINT_UNIQUE] A UNIQUE constraint failed (UNIQUE constraint failed: students.email)',
+            graphormException: 'com.graphorm.core.exception.DuplicateKeyException',
+            portableCategory: 'DUPLICATE_KEY',
+            description: 'Unique constraint error mapped from SQLite extended error code 2067',
+          },
+          {
+            rawErrorCode: 19,
+            rawSqlState: 'SQLITE_CONSTRAINT_FOREIGNKEY',
+            databaseMessage: '[SQLITE_CONSTRAINT_FOREIGNKEY] A FOREIGN KEY constraint failed',
+            graphormException: 'com.graphorm.core.exception.ForeignKeyViolationException',
+            portableCategory: 'FOREIGN_KEY',
+            description: 'Foreign key violation mapped from SQLite extended error code 787',
+          },
+          {
+            rawErrorCode: 19,
+            rawSqlState: 'SQLITE_CONSTRAINT_CHECK',
+            databaseMessage: '[SQLITE_CONSTRAINT_CHECK] A CHECK constraint failed (CHECK constraint failed: gpa >= 0.0 AND gpa <= 4.0)',
+            graphormException: 'com.graphorm.core.exception.CheckConstraintViolationException',
+            portableCategory: 'CHECK_CONSTRAINT',
+            description: 'Check constraint mapped from SQLite extended error code 275',
+          },
+        ];
+    }
+  }
+
+  public getMigrationPlan(): MigrationPlan {
+    return {
+      version: '20261122_120000_add_scholarships_and_refactor_admissions',
+      checksum: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      advisoryLock: "SELECT pg_advisory_lock(hashtext('graphorm_migrations'));",
+      hasDestructiveChanges: true,
+      operations: [
+        {
+          id: 'op-1',
+          order: 1,
+          type: 'CREATE_TABLE',
+          entity: 'Scholarship',
+          sql: `CREATE TABLE IF NOT EXISTS "scholarships" (
+  "id" BIGSERIAL PRIMARY KEY,
+  "name" VARCHAR(255) NOT NULL,
+  "amount" NUMERIC(10, 2) NOT NULL,
+  "department_id" BIGINT REFERENCES "departments"("id") ON DELETE CASCADE,
+  "created_at" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);`,
+          isDestructive: false,
+        },
+        {
+          id: 'op-2',
+          order: 2,
+          type: 'CREATE_INDEX',
+          entity: 'Scholarship',
+          sql: 'CREATE INDEX IF NOT EXISTS "idx_scholarships_dept" ON "scholarships" ("department_id");',
+          isDestructive: false,
+        },
+        {
+          id: 'op-3',
+          order: 3,
+          type: 'ADD_COLUMN',
+          entity: 'Student',
+          sql: 'ALTER TABLE "students" ADD COLUMN IF NOT EXISTS "honor_roll" BOOLEAN NOT NULL DEFAULT FALSE;',
+          isDestructive: false,
+        },
+        {
+          id: 'op-4',
+          order: 4,
+          type: 'DROP_COLUMN',
+          entity: 'Student',
+          sql: 'ALTER TABLE "students" DROP COLUMN IF EXISTS "legacy_rank";',
+          isDestructive: true,
+          destructiveWarning: 'Destructive change detected: Column "legacy_rank" on table "students" will be dropped. Historical values cannot be recovered without a rollback snapshot.',
+        },
+      ],
+    };
+  }
+
+  public simulateParameterChunking(totalParams: number, maxChunkSize: number = 1000): ChunkingSimulation {
+    const chunkCount = Math.ceil(totalParams / maxChunkSize);
+    const chunks: Array<{ chunkIndex: number; parameterCount: number; sqlFragment: string }> = [];
+
+    for (let i = 0; i < chunkCount; i++) {
+      const remaining = totalParams - i * maxChunkSize;
+      const count = Math.min(remaining, maxChunkSize);
+      chunks.push({
+        chunkIndex: i + 1,
+        parameterCount: count,
+        sqlFragment: `"id" IN (${count > 3 ? '?, ?, ...' : '?, ?'}) [${count} params]`,
+      });
+    }
+
+    const whereClauses = chunks.map((c) => `"id" IN (${c.parameterCount} positional markers)`).join(' OR ');
+    const compiledWhereSql = `SELECT * FROM "students" WHERE (${whereClauses});`;
+
+    return {
+      totalParameters: totalParams,
+      maxChunkSize,
+      chunkCount,
+      chunks,
+      compiledWhereSql,
+    };
+  }
+
+  public simulateInjectedMutation(clientInput: Record<string, unknown>): InjectedFieldSimulation[] {
+    const securityContext: Record<string, unknown> = {
+      tenantId: 'tenant-engineering-prod',
+      userId: 'usr_dean_alan_turing',
+    };
+
+    const definitions: Array<{ fieldName: string; injectedFrom: string }> = [
+      { fieldName: 'tenantId', injectedFrom: 'jwt.claim("tenant_id")' },
+      { fieldName: 'createdById', injectedFrom: 'securityContext.getAuthentication().getName()' },
+    ];
+
+    return definitions.map((def) => {
+      const supplied = clientInput[def.fieldName];
+      const trusted = def.fieldName === 'tenantId' ? securityContext.tenantId : securityContext.userId;
+      const isTampered = supplied !== undefined && supplied !== trusted;
+
+      return {
+        fieldName: def.fieldName,
+        injectedFrom: def.injectedFrom,
+        clientSuppliedValue: supplied ?? '(omitted by client)',
+        sanitizedInputValue: '(stripped from GraphQL input DTO)',
+        securityContextValue: trusted,
+        persistedValue: trusted,
+        isTampered: Boolean(isTampered),
+      };
+    });
+  }
+
+  // ==========================================
+  // DEVEX: LINTER, FORMATTER, CODEGEN & EXPLAIN
+  // ==========================================
+
+  public getSchemaLintDiagnostics(): LintDiagnostic[] {
+    return [
+      {
+        ruleId: 'LINT-001',
+        severity: 'WARNING',
+        message: 'Relation field "department" on model "Student" references "departmentId", which lacks an explicit @@index. Lookups will trigger sequential scans.',
+        line: 85,
+        column: 3,
+        fixSuggestion: 'Add @@index([departmentId]) to model Student',
+      },
+      {
+        ruleId: 'LINT-002',
+        severity: 'INFO',
+        message: 'Model "Student" uses optimistic locking via @version. Consider adding @cached to reduce primary key read load.',
+        line: 80,
+        column: 1,
+        fixSuggestion: 'Add @cached(ttl: "15m", tags: ["students"])',
+      },
+      {
+        ruleId: 'LINT-003',
+        severity: 'WARNING',
+        message: 'View "StudentDashboard" aggregates "e.id" without an explicit filter on enrollment status. Unenrolled students will yield count 0.',
+        line: 289,
+        column: 3,
+        fixSuggestion: 'Specify filtering condition in @@leftJoin or query filter',
+      },
+    ];
+  }
+
+  public getFormattedSchema(): string {
+    return `datasource db {
+  provider = "postgresql"
+  url      = "postgresql://localhost:5432/university_db"
+}
+
+generator client {
+  provider = "graphorm-client-java"
+  output   = "./generated"
+}
+
+model Department {
+  id          Int          @id @default(autoincrement())
+  name        String       @map("dept_name")
+  code        String       @unique
+  students    Student[]
+  courses     Course[]
+  instructors Instructor[]
+
+  @@map("departments")
+}
+
+model Student {
+  id           Int          @id @default(autoincrement())
+  name         String
+  email        String       @unique
+  gpa          Float?       @auth(roles: ["ADMIN", "INSTRUCTOR"])
+  version      Int          @default(1) @version
+  departmentId Int?         @map("department_id")
+  department   Department?  @relation(fields: [departmentId], references: [id])
+  enrollments  Enrollment[]
+
+  @@index([departmentId])
+  @@map("students")
+}
+
+// Stage 3 Raw SQL Subquery View with Window Function
+view DepartmentGpaRank {
+  studentId      Int     @map("student_id")
+  studentName    String  @map("student_name")
+  departmentName String  @map("department_name")
+  gpa            Float   @map("gpa")
+  departmentRank Int     @map("dept_rank")
+
+  @@query("""
+    WITH RankedStudents AS (
+      SELECT s.id AS student_id,
+             s.name AS student_name,
+             d.dept_name AS department_name,
+             s.gpa,
+             DENSE_RANK() OVER (PARTITION BY s.department_id ORDER BY s.gpa DESC) AS dept_rank
+      FROM students s
+      JOIN departments d ON s.department_id = d.id
+    )
+    SELECT * FROM RankedStudents;
+  """)
+}`;
+  }
+
+  public getGeneratedJavaCode(modelName: string = 'Student'): {
+    recordJava: string;
+    clientJava: string;
+  } {
+    return {
+      recordJava: `package com.graphorm.generated.model;
+
+import com.graphorm.core.annotation.*;
+import java.util.Optional;
+import java.util.List;
+
+/**
+ * Immutable Java 21 Record generated by JavaPoet (graphorm-generator).
+ * Single source of truth compiled directly from schema.graphorm.
+ */
+@EntityRecord(table = "students")
+public record StudentRecord(
+    @Id Long id,
+    String name,
+    String email,
+    Optional<Double> gpa,
+    @Version Integer version,
+    Optional<Long> departmentId
+) {
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    public static final class Builder {
+        private Long id;
+        private String name;
+        private String email;
+        private Optional<Double> gpa = Optional.empty();
+        private Integer version = 1;
+        private Optional<Long> departmentId = Optional.empty();
+
+        public Builder id(Long id) { this.id = id; return this; }
+        public Builder name(String name) { this.name = name; return this; }
+        public Builder email(String email) { this.email = email; return this; }
+        public Builder gpa(Double gpa) { this.gpa = Optional.ofNullable(gpa); return this; }
+        public Builder version(Integer version) { this.version = version; return this; }
+        public Builder departmentId(Long deptId) { this.departmentId = Optional.ofNullable(deptId); return this; }
+
+        public StudentRecord build() {
+            return new StudentRecord(id, name, email, gpa, version, departmentId);
+        }
+    }
+}`,
+      clientJava: `package com.graphorm.generated.client;
+
+import com.graphorm.jdbc.client.GraphOrmClient;
+import com.graphorm.generated.model.StudentRecord;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Fluent, type-safe database client generated by GraphORM.
+ * Eliminates custom DAOs, RowMappers, and boilerplate SQL string concatenation.
+ */
+public class UniversityClient {
+    private final GraphOrmClient client;
+
+    public UniversityClient(GraphOrmClient client) {
+        this.client = client;
+    }
+
+    public Optional<StudentRecord> findStudentById(Long id) {
+        return client.student()
+                     .where(s -> s.id().eq(id))
+                     .findUnique();
+    }
+
+    public List<StudentRecord> findHonorsStudents(Double minGpa) {
+        return client.student()
+                     .where(s -> s.gpa().gte(minGpa))
+                     .orderBy(s -> s.gpa().desc())
+                     .findMany();
+    }
+}`,
+    };
+  }
+
+  public getExplainPlan(queryName: string = 'NestedStudentsQuery'): ExplainPlanResult {
+    return {
+      nodeType: 'Index Scan using idx_students_dept on students',
+      relationName: 'students',
+      indexName: 'idx_students_dept',
+      startupCost: 0.15,
+      totalCost: 8.17,
+      actualTotalTimeMs: 0.14,
+      actualRows: 8,
+      sharedHitBlocks: 4,
+      planningTimeMs: 0.08,
+      executionTimeMs: 0.18,
+      queryFingerprint: 'SHA256: 7f8a9b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4',
+      normalizedSql: 'SELECT "id", "name", "email" FROM "students" WHERE "department_id" = ? ORDER BY "name" ASC;',
+      planJson: JSON.stringify(
+        [
+          {
+            Plan: {
+              'Node Type': 'Index Scan',
+              'Relation Name': 'students',
+              Alias: 's',
+              'Index Name': 'idx_students_dept',
+              'Startup Cost': 0.15,
+              'Total Cost': 8.17,
+              'Plan Rows': 8,
+              'Plan Width': 68,
+              'Actual Startup Time': 0.02,
+              'Actual Total Time': 0.14,
+              'Actual Rows': 8,
+              'Actual Loops': 1,
+              'Index Cond': '("department_id" = $1)',
+              'Shared Hit Blocks': 4,
+              'Shared Read Blocks': 0,
+            },
+            Planning: {
+              'Shared Hit Blocks': 2,
+              'Shared Read Blocks': 0,
+            },
+            'Planning Time': 0.08,
+            'Execution Time': 0.18,
+          },
+        ],
+        null,
+        2
+      ),
+    };
+  }
+
+  public simulateStreamingExecution(
+    totalRows: number = 100000,
+    batchFetchSize: number = 500
+  ): StreamingSimulation {
+    const totalBatches = Math.ceil(totalRows / batchFetchSize);
+    const batches: Array<{
+      batchIndex: number;
+      rowsInBatch: number;
+      bufferedMemoryMb: number;
+      streamingMemoryMb: number;
+    }> = [];
+
+    const previewBatches = Math.min(totalBatches, 5);
+    for (let i = 1; i <= previewBatches; i++) {
+      batches.push({
+        batchIndex: i,
+        rowsInBatch: batchFetchSize,
+        bufferedMemoryMb: Math.round((i / totalBatches) * 512),
+        streamingMemoryMb: 12,
+      });
+    }
+
+    return {
+      totalRows,
+      batchFetchSize,
+      totalBatches,
+      standardMemoryPeakMb: 512,
+      streamingMemoryConstantMb: 12,
+      throughputRowsPerSec: 42000,
+      durationMs: 2380,
+      batches,
+    };
   }
 }
 

@@ -287,27 +287,27 @@ public class GraphOrmGraphQlRegistrar {
             case MODEL_LIST_QUERY -> new ModelListDataFetcher(
                     (ModelMetadata) binding.entity(),
                     modelRegistry,
-                    executor,
+                    executionEngine,
                     argumentBinder,
                     dialect
             );
             case MODEL_SINGLE_QUERY -> new ModelSingleDataFetcher(
                     (ModelMetadata) binding.entity(),
                     modelRegistry,
-                    executor,
+                    executionEngine,
                     dialect,
                     binding.idArgumentName()
             );
             case MODEL_CREATE_MUTATION -> new ModelCreateDataFetcher(
                     (ModelMetadata) binding.entity(),
-                    executor,
+                    executionEngine,
                     dialect,
                     binding.inputArgumentName()
             );
             case MODEL_UPDATE_MUTATION -> new ModelUpdateDataFetcher(
                     (ModelMetadata) binding.entity(),
                     modelRegistry,
-                    executor,
+                    executionEngine,
                     dialect,
                     binding.idArgumentName(),
                     binding.inputArgumentName()
@@ -315,7 +315,7 @@ public class GraphOrmGraphQlRegistrar {
             case MODEL_CONNECTION_QUERY -> new ModelConnectionDataFetcher(
                     (ModelMetadata) binding.entity(),
                     modelRegistry,
-                    executor,
+                    executionEngine,
                     argumentBinder,
                     dialect
             );
@@ -324,7 +324,7 @@ public class GraphOrmGraphQlRegistrar {
                     : new ModelConnectionDataFetcher((ModelMetadata) binding.entity(), modelRegistry, executionEngine, argumentBinder, dialect);
             case MODEL_DELETE_MUTATION -> new ModelDeleteDataFetcher(
                     (ModelMetadata) binding.entity(),
-                    executor,
+                    executionEngine,
                     dialect,
                     binding.idArgumentName()
             );

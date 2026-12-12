@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ShieldAlert, Sparkles, Layers, Cpu } from 'lucide-react';
 
 export const ViewModelsDeepDive: React.FC = () => {
-  const [activeStrategy, setActiveStrategy] = useState<'virtual' | 'physical'>('virtual');
+  const [activeStrategy, setActiveStrategy] = useState<'virtual' | 'physical' | 'raw_query'>('virtual');
 
   return (
     <section id="view-models" className="py-20 bg-canvas border-t border-border">
@@ -19,32 +19,42 @@ export const ViewModelsDeepDive: React.FC = () => {
 
           <p className="text-text-muted text-sm sm:text-base leading-relaxed">
             Eliminate custom DTO records, complex multi-table SQL queries, and manual GraphQL resolvers. 
-            View models combine tables, relationships, aggregations, and computed expressions with strict read-only enforcement.
+            View models combine tables, relationships, aggregations, window functions, and computed expressions with strict read-only enforcement.
           </p>
         </div>
 
         {/* Strategy Switcher */}
         <div className="flex justify-center mb-8">
-          <div className="inline-flex p-1 rounded-lg bg-surface border border-border font-mono text-xs">
+          <div className="inline-flex flex-wrap justify-center p-1 rounded-lg bg-surface border border-border font-mono text-xs gap-1">
             <button
               onClick={() => setActiveStrategy('virtual')}
-              className={`px-4 py-2 rounded-md font-medium transition-colors cursor-pointer ${
+              className={`px-3 sm:px-4 py-2 rounded-md font-medium transition-colors cursor-pointer ${
                 activeStrategy === 'virtual'
                   ? 'bg-elevated text-amber-300 border border-amber-500/40 shadow-sm'
                   : 'text-text-muted hover:text-text-primary'
               }`}
             >
-              Strategy B: Virtual Views (GraphORM-Defined)
+              Strategy B: Virtual Views (Joined AST)
             </button>
             <button
               onClick={() => setActiveStrategy('physical')}
-              className={`px-4 py-2 rounded-md font-medium transition-colors cursor-pointer ${
+              className={`px-3 sm:px-4 py-2 rounded-md font-medium transition-colors cursor-pointer ${
                 activeStrategy === 'physical'
                   ? 'bg-elevated text-amber-300 border border-amber-500/40 shadow-sm'
                   : 'text-text-muted hover:text-text-primary'
               }`}
             >
-              Strategy A: Physical Database Views (@@view)
+              Strategy A: Physical Views (@@view)
+            </button>
+            <button
+              onClick={() => setActiveStrategy('raw_query')}
+              className={`px-3 sm:px-4 py-2 rounded-md font-medium transition-colors cursor-pointer ${
+                activeStrategy === 'raw_query'
+                  ? 'bg-elevated text-amber-300 border border-amber-500/40 shadow-sm'
+                  : 'text-text-muted hover:text-text-primary'
+              }`}
+            >
+              Strategy C: Raw SQL Subquery Views (@@query)
             </button>
           </div>
         </div>
@@ -55,7 +65,11 @@ export const ViewModelsDeepDive: React.FC = () => {
           <div className="lg:col-span-7 rounded-lg bg-surface border border-border overflow-hidden font-mono text-xs shadow-md">
             <div className="bg-surface px-4 py-3 border-b border-border flex items-center justify-between">
               <span className="text-text-primary font-semibold">
-                {activeStrategy === 'virtual' ? 'view StudentDashboard (Virtual View Model)' : 'view DepartmentStats (Database-Backed View)'}
+                {activeStrategy === 'virtual'
+                  ? 'view StudentDashboard (Virtual View Model)'
+                  : activeStrategy === 'physical'
+                  ? 'view DepartmentStats (Database-Backed View)'
+                  : 'view DepartmentGpaRank (Subquery & CTE View)'}
               </span>
               <span className="text-[10px] text-amber-400 bg-elevated px-2 py-0.5 rounded border border-border">
                 Read-Only Invariant
@@ -78,7 +92,7 @@ export const ViewModelsDeepDive: React.FC = () => {
   @@groupBy(["s.id", "s.name", "d.dept_name"])
 }`}
                 </pre>
-              ) : (
+              ) : activeStrategy === 'physical' ? (
                 <pre className="text-slate-200">
 {`// Maps directly to physical or materialized view in PostgreSQL
 view DepartmentStats {
@@ -91,11 +105,36 @@ view DepartmentStats {
   @@map("v_department_stats")
 }`}
                 </pre>
+              ) : (
+                <pre className="text-slate-200">
+{`// Raw subquery view with CTE and window function DENSE_RANK()
+view DepartmentGpaRank {
+  studentId      Int     @id @map("student_id")
+  studentName    String  @map("student_name")
+  departmentName String  @map("department_name")
+  gpa            Float   @map("gpa")
+  rankInDept     Int     @map("rank_in_dept")
+
+  @@query("""
+    WITH RankedStudents AS (
+      SELECT 
+        s.id AS student_id,
+        s.name AS student_name,
+        d.name AS department_name,
+        s.gpa AS gpa,
+        DENSE_RANK() OVER (PARTITION BY s.department_id ORDER BY s.gpa DESC) AS rank_in_dept
+      FROM students s
+      INNER JOIN departments d ON s.department_id = d.id
+    )
+    SELECT * FROM RankedStudents
+  """)
+}`}
+                </pre>
               )}
             </div>
 
             <div className="p-3 bg-surface border-t border-border text-text-muted text-[11px] flex items-center justify-between">
-              <span>Zero In-Memory Table Dumps</span>
+              <span>{activeStrategy === 'raw_query' ? 'Inlined Subquery AST' : 'Zero In-Memory Table Dumps'}</span>
               <span className="text-emerald-400 font-semibold">Executed 100% in PostgreSQL</span>
             </div>
           </div>

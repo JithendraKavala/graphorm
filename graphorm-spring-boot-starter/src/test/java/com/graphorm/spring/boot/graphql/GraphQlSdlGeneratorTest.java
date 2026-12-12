@@ -200,4 +200,35 @@ class GraphQlSdlGeneratorTest {
         assertThat(sdl).contains("createProduct(input: ProductCreateInput!): Product!");
         assertThat(sdl).doesNotContain("createProduct(input: ProductCreateInput!): Product! @auth");
     }
+
+    @Test
+    @DisplayName("Should exclude @private fields from generated GraphQL types and inputs")
+    void shouldExcludePrivateFieldsFromSdl() {
+        ModelMetadata userModel = ModelMetadata.builder("Account")
+                .tableName("accounts")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).generated(true).build())
+                .addField(FieldMetadata.builder("username", String.class).build())
+                .addField(FieldMetadata.builder("passwordHash", String.class).isPrivate(true).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ViewModelMetadata summaryView = ViewModelMetadata.builder("AccountSummary")
+                .viewName("vw_account_summary")
+                .databaseBacked(true)
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("username", String.class).build())
+                .addField(FieldMetadata.builder("internalAuditToken", String.class).isPrivate(true).build())
+                .build();
+
+        ModelRegistry registry = ModelRegistry.builder()
+                .addModel(userModel)
+                .addViewModel(summaryView)
+                .build();
+
+        String sdl = GraphQlSdlGenerator.generate(registry);
+
+        assertThat(sdl).contains("username: String!");
+        assertThat(sdl).doesNotContain("passwordHash");
+        assertThat(sdl).doesNotContain("internalAuditToken");
+    }
 }

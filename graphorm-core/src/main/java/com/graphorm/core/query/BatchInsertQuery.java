@@ -43,7 +43,7 @@ public record BatchInsertQuery(
             }
         }
         columns = List.copyOf(columns);
-        rows = rows.stream().map(List::copyOf).toList();
+        rows = rows.stream().map(r -> Collections.unmodifiableList(new ArrayList<>(r))).toList();
         returningColumns = returningColumns == null ? List.of() : List.copyOf(returningColumns);
     }
 

@@ -11,6 +11,7 @@ import com.graphorm.jdbc.dialect.SqlDialect;
 import com.graphorm.jdbc.executor.BoundSql;
 import com.graphorm.jdbc.mapper.DynamicRowMapper;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +24,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Tag("benchmark")
 @DisplayName("GraphORM Performance Microbenchmark Suite")
 public class GraphOrmPerformanceBenchmarkTest {
 

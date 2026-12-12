@@ -63,6 +63,10 @@ public record FieldNode(
         return hasAttribute("tenantId");
     }
 
+    public boolean isPrivate() {
+        return hasAttribute("private");
+    }
+
     public boolean hasAttribute(String attributeName) {
         return findAttribute(attributeName).isPresent();
     }
@@ -110,6 +114,10 @@ public record FieldNode(
 
     public Optional<FieldAttributeNode> injectedAttribute() {
         return findAttribute("injected");
+    }
+
+    public Optional<FieldAttributeNode> privateAttribute() {
+        return findAttribute("private");
     }
 
     /**

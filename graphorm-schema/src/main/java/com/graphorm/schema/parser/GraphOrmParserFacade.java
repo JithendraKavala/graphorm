@@ -14,6 +14,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -106,16 +108,17 @@ public final class GraphOrmParserFacade {
         GraphOrmParser.SchemaDocumentContext docCtx = parser.schemaDocument();
         SchemaDocument document = null;
 
+        List<Diagnostic> allDiagnostics = new ArrayList<>(listener.getDiagnostics());
         if (!listener.hasErrors()) {
             try {
                 GraphOrmAstVisitor visitor = new GraphOrmAstVisitor();
                 document = (SchemaDocument) visitor.visit(docCtx);
             } catch (Exception e) {
-                listener.getDiagnostics().add(Diagnostic.error("AST translation error: " + e.getMessage(), sourceFile, 1, 1));
+                allDiagnostics.add(Diagnostic.error("AST translation error: " + e.getMessage(), sourceFile, 1, 1));
             }
         }
 
-        return new ParseResult(document, listener.getDiagnostics(), source);
+        return new ParseResult(document, Collections.unmodifiableList(allDiagnostics), source);
     }
 
     /**

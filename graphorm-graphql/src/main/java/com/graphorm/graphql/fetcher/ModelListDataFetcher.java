@@ -141,23 +141,14 @@ public class ModelListDataFetcher implements DataFetcher<List<Map<String, Object
             List<Map<String, Object>> normalizedRows = rows.stream()
                     .map(r -> EntityRowNormalizer.normalize(r, model))
                     .toList();
-            List<Map<String, Object>> result = normalizedRows;
-            if (analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-                result = ResponseAssembler.stripHiddenList(normalizedRows, analyzed.hiddenDependencyFields());
-            }
-            cm.put(cacheKey, result, model.cacheTtl(), model.cacheTags());
-            return result;
+            cm.put(cacheKey, normalizedRows, model.cacheTtl(), model.cacheTags());
+            return normalizedRows;
         }
 
         List<Map<String, Object>> rows = executor.queryForList(query);
-        List<Map<String, Object>> normalizedRows = rows.stream()
+        return rows.stream()
                 .map(r -> EntityRowNormalizer.normalize(r, model))
                 .toList();
-
-        if (analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-            return ResponseAssembler.stripHiddenList(normalizedRows, analyzed.hiddenDependencyFields());
-        }
-        return normalizedRows;
     }
 
     public ModelMetadata model() {

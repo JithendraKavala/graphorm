@@ -15,8 +15,10 @@ graphorm/
 ├── graphorm-graphql/                     # GraphQL mapping, query planning, DataFetchers
 ├── graphorm-spring-boot-starter/         # Spring Boot 3+ auto-configuration
 ├── graphorm-cli/                         # Developer CLI for code generation and linting
+├── graphorm-maven-plugin/                # Maven plugin for build-time schema validation & codegen
 └── graphorm-examples/                    # Sample applications
-    └── spring-boot-postgres/             # End-to-end example with PostgreSQL
+    ├── spring-boot-postgres/             # End-to-end example with PostgreSQL
+    └── university-dashboard/             # Full-stack reference app (Spring Boot + React UI)
 ```
 
 ---
@@ -66,11 +68,12 @@ graphorm/
 ### 2.5 `graphorm-graphql`
 - **Root Package**: `com.graphorm.graphql`
 - **Sub-packages**:
-  - `com.graphorm.graphql.registry`: `GraphOrmGraphQlRegistrar`.
-  - `com.graphorm.graphql.fetcher`: `GenericListFetcher`, `GenericSingleFetcher`, `GenericCreateFetcher`, `GenericUpdateFetcher`, `GenericDeleteFetcher`, `GenericViewListFetcher`, `GenericViewSingleFetcher`.
-  - `com.graphorm.graphql.planner`: `QueryPlanner`, `SelectionSetAnalyzer`.
-  - `com.graphorm.graphql.loader`: `BatchLoaderFactory`.
-  - `com.graphorm.graphql.security`: `MaxQueryDepthInstrumentation`, `MaxQueryComplexityInstrumentation`.
+  - `com.graphorm.graphql.engine`: `GraphOrmGraphQlEngine`, `GraphOrmGraphQlRegistrar`, `GraphOrmDataLoaderInstrumentation`.
+  - `com.graphorm.graphql.schema`: `GraphQlTypeInspector`, `GraphQlOperationBinding`, `GraphQlOperationKind`.
+  - `com.graphorm.graphql.fetcher`: `ModelListDataFetcher`, `ModelSingleDataFetcher`, `ModelCreateDataFetcher`, `ModelUpdateDataFetcher`, `ModelDeleteDataFetcher`, `ModelConnectionDataFetcher`, `ViewListDataFetcher`, `ViewSingleDataFetcher`, `ViewConnectionDataFetcher`, `ModelSubscriptionDataFetcher`.
+  - `com.graphorm.graphql.planner`: `SelectionSetAnalyzer`, `AnalyzedSelectionSet`, `FieldTreeNode`.
+  - `com.graphorm.graphql.loader`: `BatchRelationDataLoader`, `GraphOrmDataLoaderRegistryFactory`.
+  - `com.graphorm.graphql.security`: `MaxQueryDepthInstrumentation`, `MaxQueryComplexityInstrumentation`, `DefaultFieldComplexityCalculator`, `FieldAuthorizer`, `SecurityPlannerInterceptor`, `GraphOrmDataFetcherExceptionHandler`.
 - **Dependency Invariant**: Depends on `graphorm-core`, `graphorm-jdbc`, `graphql-java`.
 
 ### 2.6 `graphorm-spring-boot-starter`

@@ -63,9 +63,21 @@ class UniversityDashboardE2EIntegrationTest {
             password = container.getPassword();
         } else {
             log.info("Connecting to local PostgreSQL instance on localhost:5432 for Dashboard tests...");
-            jdbcUrl = "jdbc:postgresql://localhost:5432/university_db";
             username = "postgres";
             password = "";
+            String targetDb = "university_db";
+            try (java.sql.Connection conn = java.sql.DriverManager.getConnection("jdbc:postgresql://localhost:5432/postgres", username, password);
+                 java.sql.Statement stmt = conn.createStatement();
+                 java.sql.ResultSet rs = stmt.executeQuery("SELECT 1 FROM pg_database WHERE datname = '" + targetDb + "'")) {
+                if (!rs.next()) {
+                    stmt.execute("CREATE DATABASE " + targetDb);
+                    log.info("Created local database '{}' for UniversityDashboardE2EIntegrationTest", targetDb);
+                }
+                jdbcUrl = "jdbc:postgresql://localhost:5432/" + targetDb;
+            } catch (Exception ex) {
+                log.warn("Could not verify/create '{}' on localhost:5432 ({}); falling back to 'postgres' database.", targetDb, ex.getMessage());
+                jdbcUrl = "jdbc:postgresql://localhost:5432/postgres";
+            }
         }
     }
 

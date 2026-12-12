@@ -30,6 +30,7 @@ import java.util.Objects;
  * @param isVersion              whether this field is used for optimistic locking concurrency control (via @version)
  * @param isTenantId             whether this field is a multi-tenant isolation key (via @tenantId)
  * @param defaultValueDefinition the typed semantic representation of the default value
+ * @param isPrivate              whether this field is excluded from GraphQL exposure (via @private)
  */
 public record FieldMetadata(
         String name,
@@ -51,7 +52,8 @@ public record FieldMetadata(
         String injectedFrom,
         boolean isVersion,
         boolean isTenantId,
-        DefaultValue defaultValueDefinition
+        DefaultValue defaultValueDefinition,
+        boolean isPrivate
 ) {
 
     /**
@@ -81,6 +83,56 @@ public record FieldMetadata(
         if (defaultValue == null && defaultValueDefinition != null) {
             defaultValue = defaultValueDefinition.asString();
         }
+    }
+
+    /**
+     * Backward-compatible 20-parameter constructor without isPrivate.
+     */
+    public FieldMetadata(
+            String name,
+            Class<?> javaType,
+            String typeName,
+            String dbColumnName,
+            boolean isPrimaryKey,
+            boolean isNullable,
+            boolean isUnique,
+            boolean isGenerated,
+            String defaultValue,
+            boolean isAggregate,
+            String aggregateFunction,
+            String expression,
+            boolean isRelation,
+            String relationName,
+            List<String> authRoles,
+            boolean isInjected,
+            String injectedFrom,
+            boolean isVersion,
+            boolean isTenantId,
+            DefaultValue defaultValueDefinition
+    ) {
+        this(
+                name,
+                javaType,
+                typeName,
+                dbColumnName,
+                isPrimaryKey,
+                isNullable,
+                isUnique,
+                isGenerated,
+                defaultValue,
+                isAggregate,
+                aggregateFunction,
+                expression,
+                isRelation,
+                relationName,
+                authRoles,
+                isInjected,
+                injectedFrom,
+                isVersion,
+                isTenantId,
+                defaultValueDefinition,
+                false
+        );
     }
 
     /**
@@ -426,6 +478,7 @@ public record FieldMetadata(
         private String injectedFrom;
         private boolean isVersion;
         private boolean isTenantId;
+        private boolean isPrivate;
 
         private Builder(String name) {
             this.name = Objects.requireNonNull(name, "Field name must not be null");
@@ -562,6 +615,16 @@ public record FieldMetadata(
             return this;
         }
 
+        public Builder isPrivate(boolean isPrivate) {
+            this.isPrivate = isPrivate;
+            return this;
+        }
+
+        public Builder isPrivate() {
+            this.isPrivate = true;
+            return this;
+        }
+
         public FieldMetadata build() {
             DefaultValue def = defaultValueDefinition;
             if (def == null && defaultValue != null && !defaultValue.isBlank()) {
@@ -591,7 +654,8 @@ public record FieldMetadata(
                     injectedFrom,
                     isVersion,
                     isTenantId,
-                    def
+                    def,
+                    isPrivate
             );
         }
     }

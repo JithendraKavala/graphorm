@@ -90,11 +90,21 @@ class MySqlDialectTest {
         }
 
         @Test
-        @DisplayName("Should reject illegal control characters and semicolons")
+        @DisplayName("Should reject illegal control characters, semicolons, expression bypasses, and invalid dot segments")
         void shouldRejectIllegalCharacters() {
+            assertThat(dialect.quoteIdentifier("`a.b`")).isEqualTo("`a.b`");
+            assertThat(dialect.quoteIdentifier("COUNT(e.id)")).isEqualTo("COUNT(e.id)");
             assertThatThrownBy(() -> dialect.quoteIdentifier("drop table;"))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> dialect.quoteIdentifier("col\u0000name"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("COUNT(1) UNION SELECT * FROM users WHERE (1=1)"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("."))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier(".a"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("a."))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }

@@ -8,8 +8,11 @@ import com.graphorm.schema.parser.GraphOrmParserFacade;
 import com.graphorm.schema.validation.SchemaValidator;
 import com.graphorm.schema.validation.ValidationResult;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.*;
 import com.graphorm.core.util.DurationParser;
 
@@ -18,15 +21,19 @@ import com.graphorm.core.util.DurationParser;
  */
 public final class SchemaToMetadataTransformer {
 
-    private static final Map<String, Class<?>> TYPE_MAPPINGS = Map.of(
-            "Int", Integer.class,
-            "BigInt", Long.class,
-            "String", String.class,
-            "Boolean", Boolean.class,
-            "Float", Double.class,
-            "DateTime", Instant.class,
-            "Json", String.class,
-            "Bytes", byte[].class
+    private static final Map<String, Class<?>> TYPE_MAPPINGS = Map.ofEntries(
+            Map.entry("Int", Integer.class),
+            Map.entry("BigInt", Long.class),
+            Map.entry("String", String.class),
+            Map.entry("Boolean", Boolean.class),
+            Map.entry("Float", Double.class),
+            Map.entry("Decimal", BigDecimal.class),
+            Map.entry("DateTime", Instant.class),
+            Map.entry("Date", LocalDate.class),
+            Map.entry("Time", LocalTime.class),
+            Map.entry("UUID", UUID.class),
+            Map.entry("Json", String.class),
+            Map.entry("Bytes", byte[].class)
     );
 
     private SchemaToMetadataTransformer() {}
@@ -567,6 +574,7 @@ public final class SchemaToMetadataTransformer {
         boolean isInjected = field.isInjected();
         String injectedFrom = field.injectedFrom().orElse(null);
         boolean isVersion = field.isVersion();
+        boolean isPrivate = field.isPrivate();
 
         return new FieldMetadata(
                 name,
@@ -588,7 +596,8 @@ public final class SchemaToMetadataTransformer {
                 injectedFrom,
                 isVersion,
                 isTenant,
-                defaultValueDefinition
+                defaultValueDefinition,
+                isPrivate
         );
     }
 

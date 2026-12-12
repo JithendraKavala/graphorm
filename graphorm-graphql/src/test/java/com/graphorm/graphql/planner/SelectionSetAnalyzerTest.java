@@ -188,6 +188,29 @@ class SelectionSetAnalyzerTest {
         assertThat(analyzedEmpty.projectedColumns()).hasSize(4);
     }
 
+    @Test
+    @DisplayName("Preserves multiple aliased scalar fields and aliased relations without dropping entries")
+    void shouldPreserveMultipleAliasedSelections() {
+        StubSelectionSet dept1Children = new StubSelectionSet(List.of(new StubSelectedField("id", null, null)));
+        StubSelectionSet dept2Children = new StubSelectionSet(List.of(new StubSelectedField("name", null, null)));
+        StubSelectionSet rootSelectionSet = new StubSelectionSet(List.of(
+                new StubSelectedField("name", "fullName", null),
+                new StubSelectedField("name", "displayName", null),
+                new StubSelectedField("department", "deptA", dept1Children),
+                new StubSelectedField("department", "deptB", dept2Children)
+        ));
+
+        AnalyzedSelectionSet analyzed = SelectionSetAnalyzer.analyze(rootSelectionSet, studentModel, modelRegistry);
+
+        assertThat(analyzed.fieldTree()).containsKeys("fullName", "displayName", "deptA", "deptB");
+        assertThat(analyzed.requestedScalarFields()).containsExactly("name");
+        assertThat(analyzed.projectedColumns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactlyInAnyOrder("name", "department_id");
+        assertThat(analyzed.isRelationRequested("department")).isTrue();
+        assertThat(analyzed.relation("department").children()).containsKeys("id", "name");
+    }
+
     // --- Helper Stubs for DataFetchingFieldSelectionSet ---
 
     private record StubSelectedField(

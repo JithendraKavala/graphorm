@@ -11,12 +11,15 @@ import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.pagination.CursorCodec;
 import com.graphorm.core.pagination.KeysetPredicateGenerator;
 import com.graphorm.core.query.OrderByClause;
+import com.graphorm.core.query.ProjectedColumn;
 import com.graphorm.core.query.SelectQuery;
 import com.graphorm.core.query.WherePredicate;
 import com.graphorm.graphql.binding.ArgumentBinder;
 import com.graphorm.graphql.pagination.Connection;
 import com.graphorm.graphql.pagination.Edge;
 import com.graphorm.graphql.pagination.PageInfo;
+import com.graphorm.graphql.planner.AnalyzedSelectionSet;
+import com.graphorm.graphql.planner.SelectionSetAnalyzer;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
 import com.graphorm.graphql.security.SecurityPlannerInterceptor;
@@ -25,6 +28,7 @@ import com.graphorm.jdbc.dialect.SqlDialect;
 import com.graphorm.jdbc.executor.JdbcExecutor;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import graphql.schema.SelectedField;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -84,23 +88,32 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         // Verify field-level authorization for requested fields (including nested under edges/node/*)
         FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
         Set<String> requested = new HashSet<>();
+        AnalyzedSelectionSet analyzedNode = null;
         if (env.getSelectionSet() != null && env.getSelectionSet().getFields() != null) {
             env.getSelectionSet().getFields().stream()
-                    .map(graphql.schema.SelectedField::getName)
+                    .map(SelectedField::getName)
                     .forEach(requested::add);
 
             try {
-                List<graphql.schema.SelectedField> nodeFields = env.getSelectionSet().getFields("edges/node/*");
+                List<SelectedField> edgeNodes = env.getSelectionSet().getFields("edges/node");
+                if (edgeNodes != null && !edgeNodes.isEmpty() && edgeNodes.get(0).getSelectionSet() != null) {
+                    analyzedNode = SelectionSetAnalyzer.analyze(edgeNodes.get(0).getSelectionSet(), model, registry);
+                    SecurityPlannerInterceptor.verifyFieldAccess(model, analyzedNode.requestedScalarFields(), authorizer);
+                    SecurityPlannerInterceptor.verifyFieldAccess(model, analyzedNode.requestedRelations().keySet(), authorizer);
+                }
+                List<SelectedField> nodeFields = env.getSelectionSet().getFields("edges/node/*");
                 if (nodeFields != null) {
                     nodeFields.stream()
-                            .map(graphql.schema.SelectedField::getName)
+                            .map(SelectedField::getName)
                             .forEach(requested::add);
                 }
+            } catch (AccessDeniedException ade) {
+                throw ade;
             } catch (Exception ignored) {
             }
 
             for (FieldMetadata field : model.fields()) {
-                if (field.hasAuthRoles() && requested.contains(field.name())) {
+                if ((field.hasAuthRoles() || field.isPrivate()) && requested.contains(field.name())) {
                     SecurityPlannerInterceptor.verifyFieldAccess(model, List.of(field.name()), authorizer);
                 }
             }
@@ -117,6 +130,27 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         String tieBreaker = model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().get(0);
         List<OrderByClause> effectiveOrderBy = KeysetPredicateGenerator.ensureTieBreaker(orderBy, tieBreaker);
         builder.orderBy(effectiveOrderBy);
+
+        if (analyzedNode != null && !analyzedNode.projectedColumns().isEmpty()) {
+            List<ProjectedColumn> columns = new ArrayList<>(analyzedNode.projectedColumns());
+            Set<String> projectedExprs = new HashSet<>();
+            for (ProjectedColumn pc : columns) {
+                projectedExprs.add(pc.expression());
+                if (pc.alias() != null) {
+                    projectedExprs.add(pc.alias());
+                }
+            }
+            for (OrderByClause ob : effectiveOrderBy) {
+                FieldMetadata obField = model.findField(ob.column()).orElse(null);
+                String obDbCol = obField != null ? obField.dbColumnName() : ob.column();
+                if (!projectedExprs.contains(obDbCol) && !projectedExprs.contains(ob.column())) {
+                    String obAlias = obField != null && !obField.name().equals(obDbCol) ? obField.name() : null;
+                    columns.add(ProjectedColumn.hidden(obDbCol, obAlias));
+                    projectedExprs.add(obDbCol);
+                }
+            }
+            builder.columns(columns);
+        }
 
         String after = argumentBinder.bindAfter(env);
         String before = argumentBinder.bindBefore(env);
@@ -167,7 +201,7 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         Integer totalCount = null;
         if (env.getSelectionSet() != null && env.getSelectionSet().contains("totalCount")) {
             SelectQuery countQuery = SelectQuery.from(model.tableName())
-                    .columns("COUNT(*) as cnt")
+                    .column("COUNT(*)", "cnt")
                     .where(where)
                     .build();
             totalCount = executor.queryForObject(countQuery)

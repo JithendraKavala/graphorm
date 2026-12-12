@@ -41,12 +41,30 @@ import java.util.Set;
 public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>>> {
 
     private static final Logger log = LoggerFactory.getLogger(ViewListDataFetcher.class);
+    public static final int DEFAULT_MAX_PAGE_SIZE = 100;
 
     private final ViewModelMetadata view;
     private final ModelRegistry registry;
     private final QueryExecutionEngine executor;
     private final ArgumentBinder argumentBinder;
     private final SqlDialect dialect;
+    private final int maxPageSize;
+
+    public ViewListDataFetcher(
+            ViewModelMetadata view,
+            ModelRegistry registry,
+            QueryExecutionEngine executor,
+            ArgumentBinder argumentBinder,
+            SqlDialect dialect,
+            int maxPageSize
+    ) {
+        this.view = Objects.requireNonNull(view, "ViewModelMetadata must not be null");
+        this.registry = Objects.requireNonNull(registry, "ModelRegistry must not be null");
+        this.executor = Objects.requireNonNull(executor, "QueryExecutionEngine must not be null");
+        this.argumentBinder = argumentBinder != null ? argumentBinder : new ArgumentBinder();
+        this.dialect = dialect != null ? dialect : (executor instanceof JdbcExecutor je ? je.dialect() : new PostgreSqlDialect());
+        this.maxPageSize = maxPageSize > 0 ? maxPageSize : DEFAULT_MAX_PAGE_SIZE;
+    }
 
     public ViewListDataFetcher(
             ViewModelMetadata view,
@@ -55,15 +73,11 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
             ArgumentBinder argumentBinder,
             SqlDialect dialect
     ) {
-        this.view = Objects.requireNonNull(view, "ViewModelMetadata must not be null");
-        this.registry = Objects.requireNonNull(registry, "ModelRegistry must not be null");
-        this.executor = Objects.requireNonNull(executor, "QueryExecutionEngine must not be null");
-        this.argumentBinder = argumentBinder != null ? argumentBinder : new ArgumentBinder();
-        this.dialect = dialect != null ? dialect : (executor instanceof JdbcExecutor je ? je.dialect() : new PostgreSqlDialect());
+        this(view, registry, executor, argumentBinder, dialect, DEFAULT_MAX_PAGE_SIZE);
     }
 
     public ViewListDataFetcher(ViewModelMetadata view, ModelRegistry registry, QueryExecutionEngine executor) {
-        this(view, registry, executor, new ArgumentBinder(), (executor instanceof JdbcExecutor je ? je.dialect() : new PostgreSqlDialect()));
+        this(view, registry, executor, new ArgumentBinder(), (executor instanceof JdbcExecutor je ? je.dialect() : new PostgreSqlDialect()), DEFAULT_MAX_PAGE_SIZE);
     }
 
     @Override
@@ -109,8 +123,10 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
         }
 
         Integer limit = argumentBinder.bindLimit(env);
-        if (limit != null) {
-            builder.limit(limit);
+        if (limit != null && limit > 0) {
+            builder.limit(Math.min(limit, maxPageSize));
+        } else {
+            builder.limit(maxPageSize);
         }
 
         Integer offset = argumentBinder.bindOffset(env);
@@ -154,5 +170,9 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
 
     public ViewModelMetadata view() {
         return view;
+    }
+
+    public int maxPageSize() {
+        return maxPageSize;
     }
 }

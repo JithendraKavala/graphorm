@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Badge } from '../common/Badge';
+import { api } from '../../services/api';
 import {
   Code2,
   ShieldCheck,
@@ -17,6 +18,11 @@ import {
   Folder,
   Tag,
   Lock,
+  FileCode,
+  CheckCircle2,
+  AlertTriangle,
+  AlignLeft,
+  Play,
 } from 'lucide-react';
 
 interface AstField {
@@ -38,6 +44,11 @@ interface AstNode {
 
 export const SchemaInspector: React.FC = () => {
   const [copied, setCopied] = useState(false);
+  const [viewMode, setViewMode] = useState<'schema' | 'codegen' | 'linter' | 'formatter'>('schema');
+  const [activeCodegenTab, setActiveCodegenTab] = useState<'record' | 'client'>('record');
+  const [diagnostics] = useState(() => api.getSchemaLintDiagnostics());
+  const [codegenFiles] = useState(() => api.getGeneratedJavaCode('Student'));
+  const [formattedDsl] = useState(() => api.getFormattedSchema());
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
     Department: true,
     Instructor: true,
@@ -81,11 +92,13 @@ model Student {
   name         String
   email        String       @unique
   gpa          Float?       @auth(roles: ["ADMIN", "INSTRUCTOR"])
+  version      Int          @default(1) @version
   departmentId Int?         @map("department_id")
   department   Department?  @relation(fields: [departmentId], references: [id])
   enrollments  Enrollment[]
 
   @@map("students")
+  @@notify(on: [CREATE, UPDATE, DELETE])
 }
 
 model Course {
@@ -139,7 +152,17 @@ view StudentDashboard {
 }`;
 
   const copyToClipboard = () => {
-    navigator.clipboard.writeText(rawSchema);
+    let textToCopy = rawSchema;
+    if (viewMode === 'codegen') {
+      textToCopy = activeCodegenTab === 'record' ? codegenFiles.recordJava : codegenFiles.clientJava;
+    } else if (viewMode === 'linter') {
+      textToCopy = diagnostics
+        .map((d) => `[${d.severity}] ${d.ruleId} (${d.line}:${d.column}): ${d.message}`)
+        .join('\n');
+    } else if (viewMode === 'formatter') {
+      textToCopy = formattedDsl;
+    }
+    navigator.clipboard.writeText(textToCopy);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -362,27 +385,167 @@ view StudentDashboard {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Schema Code Panel */}
         <div className="lg:col-span-2 rounded-2xl bg-ink-900 border border-ink-750 overflow-hidden shadow-elevated flex flex-col">
-          <div className="px-5 py-3.5 bg-ink-950/90 border-b border-ink-750 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-garnet-500/80" />
-              <span className="w-2.5 h-2.5 rounded-full bg-gold-500/80" />
-              <span className="w-2.5 h-2.5 rounded-full bg-laurel-500/80" />
-              <span className="ml-2 font-mono text-xs text-slate-400">schema.graphorm</span>
+          <div className="px-5 py-3.5 bg-ink-950/90 border-b border-ink-750 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1 bg-ink-800 p-1 rounded-xl border border-ink-700">
+              <button
+                onClick={() => setViewMode('schema')}
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-medium transition-all ${
+                  viewMode === 'schema'
+                    ? 'bg-ink-700 text-gold-300 shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Schema DSL
+              </button>
+              <button
+                onClick={() => setViewMode('codegen')}
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-medium transition-all ${
+                  viewMode === 'codegen'
+                    ? 'bg-ink-700 text-cobalt-300 shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Generated Java 21
+              </button>
+              <button
+                onClick={() => setViewMode('linter')}
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-medium transition-all ${
+                  viewMode === 'linter'
+                    ? 'bg-ink-700 text-amber-300 shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Linter ({diagnostics.length})
+              </button>
+              <button
+                onClick={() => setViewMode('formatter')}
+                className={`px-3 py-1 rounded-lg text-xs font-mono font-medium transition-all ${
+                  viewMode === 'formatter'
+                    ? 'bg-ink-700 text-laurel-300 shadow-sm'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Formatter
+              </button>
             </div>
+
             <button
               onClick={copyToClipboard}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-xl bg-ink-800 hover:bg-ink-750 text-slate-200 font-mono transition-colors cursor-pointer border border-ink-700"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-laurel-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? 'Copied' : 'Copy DSL'}</span>
+              <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
 
-          <div className="p-5 font-mono text-xs overflow-x-auto max-h-[580px] bg-ink-950/90 text-slate-300 leading-relaxed bg-blueprint-grid">
-            <pre className="text-slate-300 font-mono">
-              {rawSchema}
-            </pre>
-          </div>
+          {/* VIEW: SCHEMA DSL */}
+          {viewMode === 'schema' && (
+            <div className="p-5 font-mono text-xs overflow-x-auto max-h-[580px] bg-ink-950/90 text-slate-300 leading-relaxed bg-blueprint-grid">
+              <pre className="text-slate-300 font-mono">
+                {rawSchema}
+              </pre>
+            </div>
+          )}
+
+          {/* VIEW: GENERATED JAVA 21 CODE (JAVAPOET) */}
+          {viewMode === 'codegen' && (
+            <div className="p-5 space-y-4 max-h-[580px] overflow-y-auto bg-ink-950/90">
+              <div className="flex items-center justify-between border-b border-ink-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <FileCode className="w-4 h-4 text-cobalt-400" />
+                  <span className="text-xs font-mono text-white font-bold">JavaPoet Code Generator (Phase 12)</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setActiveCodegenTab('record')}
+                    className={`px-2.5 py-1 text-xs font-mono rounded ${
+                      activeCodegenTab === 'record'
+                        ? 'bg-cobalt-950/50 text-cobalt-300 border border-cobalt-500/40'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    StudentRecord.java
+                  </button>
+                  <button
+                    onClick={() => setActiveCodegenTab('client')}
+                    className={`px-2.5 py-1 text-xs font-mono rounded ${
+                      activeCodegenTab === 'client'
+                        ? 'bg-cobalt-950/50 text-cobalt-300 border border-cobalt-500/40'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    UniversityClient.java
+                  </button>
+                </div>
+              </div>
+
+              <pre className="p-4 rounded-xl bg-ink-900 border border-ink-800 font-mono text-xs text-slate-200 overflow-x-auto">
+                {activeCodegenTab === 'record' ? codegenFiles.recordJava : codegenFiles.clientJava}
+              </pre>
+            </div>
+          )}
+
+          {/* VIEW: SCHEMA LINTER (GRAPHORM LINT) */}
+          {viewMode === 'linter' && (
+            <div className="p-5 space-y-4 max-h-[580px] overflow-y-auto bg-ink-950/90">
+              <div className="flex items-center justify-between border-b border-ink-800 pb-3">
+                <div>
+                  <h4 className="text-xs font-bold font-mono text-white flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    Schema Linter Engine Diagnostics (Phase 19.2)
+                  </h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Validates relational indexing, naming conventions, and directive usage before compilation.
+                  </p>
+                </div>
+                <span className="text-xs font-mono px-2 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-800/40">
+                  {diagnostics.length} Issues Found
+                </span>
+              </div>
+
+              <div className="space-y-3 font-mono text-xs">
+                {diagnostics.map((diag, idx) => (
+                  <div key={idx} className="p-4 rounded-xl bg-ink-900 border border-ink-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded text-[10px] bg-amber-950/50 text-amber-300 border border-amber-800/40 font-bold">
+                          {diag.severity}
+                        </span>
+                        <span className="text-white font-bold">{diag.ruleId}</span>
+                        <span className="text-slate-400 text-[11px]">Line {diag.line}:{diag.column}</span>
+                      </div>
+                    </div>
+                    <p className="text-slate-300 font-sans text-xs">{diag.message}</p>
+                    {diag.fixSuggestion && (
+                      <div className="p-2 rounded bg-ink-950 border border-ink-800 text-laurel-300 text-[11px] flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-laurel-400 shrink-0" />
+                        <span>Fix: {diag.fixSuggestion}</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* VIEW: CANONICAL FORMATTER (GRAPHORM FMT) */}
+          {viewMode === 'formatter' && (
+            <div className="p-5 space-y-4 max-h-[580px] overflow-y-auto bg-ink-950/90 font-mono text-xs">
+              <div className="flex items-center justify-between border-b border-ink-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <AlignLeft className="w-4 h-4 text-laurel-400" />
+                  <span className="text-xs font-bold text-white">Canonical Formatter (Phase 19.1)</span>
+                </div>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-laurel-950/40 text-laurel-300 border border-laurel-800/40">
+                  Idempotent Column Alignment
+                </span>
+              </div>
+
+              <pre className="p-4 rounded-xl bg-ink-900 border border-ink-800 text-slate-200 overflow-x-auto leading-relaxed">
+                {formattedDsl}
+              </pre>
+            </div>
+          )}
         </div>
 
         {/* Directives Table */}

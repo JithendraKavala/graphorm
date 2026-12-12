@@ -106,4 +106,29 @@ class UpsertAndBulkQueryTest {
         assertThat(mainQuery.hasCtes()).isTrue();
         assertThat(mainQuery.ctes()).containsExactly(cte);
     }
+
+    @Test
+    @DisplayName("Should support typed ExcludedColumn reference in UpsertQuery")
+    void testUpsertExcludedColumn() {
+        UpsertQuery query = UpsertQuery.into("users")
+                .value("id", 1L)
+                .value("name", "Alice")
+                .onConflict("id")
+                .doUpdateSetExcluded("name")
+                .build();
+
+        assertThat(query.updateValues()).containsEntry("name", UpsertQuery.excludedColumn("name"));
+    }
+
+    @Test
+    @DisplayName("BatchInsertQuery should preserve SQL NULL column values without throwing NPE")
+    void testBatchInsertSupportsSqlNullValues() {
+        BatchInsertQuery query = BatchInsertQuery.into("users")
+                .columns("id", "name", "email")
+                .addRow(1L, "Alice", null)
+                .build();
+
+        assertThat(query.rows()).hasSize(1);
+        assertThat(query.rows().getFirst()).containsExactly(1L, "Alice", null);
+    }
 }

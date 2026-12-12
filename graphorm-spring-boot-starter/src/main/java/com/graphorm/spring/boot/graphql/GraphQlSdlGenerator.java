@@ -45,7 +45,7 @@ public final class GraphQlSdlGenerator {
             String modelName = model.name();
             sb.append("type ").append(modelName).append(" {\n");
             for (FieldMetadata field : model.fields()) {
-                if (field.isRelation()) {
+                if (field.isRelation() || field.isPrivate()) {
                     continue;
                 }
                 sb.append("  ").append(field.name()).append(": ")
@@ -75,7 +75,7 @@ public final class GraphQlSdlGenerator {
                 // Input types
                 sb.append("input ").append(modelName).append("CreateInput {\n");
                 for (FieldMetadata field : model.fields()) {
-                    if (field.isRelation() || field.isGenerated() || field.isInjected()) {
+                    if (field.isRelation() || field.isGenerated() || field.isInjected() || field.isPrivate()) {
                         continue;
                     }
                     sb.append("  ").append(field.name()).append(": ")
@@ -85,7 +85,7 @@ public final class GraphQlSdlGenerator {
 
                 sb.append("input ").append(modelName).append("UpdateInput {\n");
                 for (FieldMetadata field : model.fields()) {
-                    if (field.isRelation() || field.isGenerated() || field.isPrimaryKey() || field.isInjected()) {
+                    if (field.isRelation() || field.isGenerated() || field.isPrimaryKey() || field.isInjected() || field.isPrivate()) {
                         continue;
                     }
                     sb.append("  ").append(field.name()).append(": ")
@@ -140,6 +140,9 @@ public final class GraphQlSdlGenerator {
             String viewName = view.name();
             sb.append("type ").append(viewName).append(" {\n");
             for (FieldMetadata field : view.fields()) {
+                if (field.isPrivate()) {
+                    continue;
+                }
                 sb.append("  ").append(field.name()).append(": ")
                         .append(mapScalarType(field));
                 appendAuthDirective(sb, field);

@@ -280,7 +280,15 @@ public class GraphQlTypeInspector {
             prefix = "delete";
             entityCandidateName = fieldName.substring(6);
         } else {
-            // Not a standard CRUD mutation prefix
+            // Even for custom-named mutations, enforce strict read-only rejection if return or input types target a view or @@readonly model
+            EntityMetadata targetReadOnly = findReadOnlyTargetForCustomMutation(field);
+            if (targetReadOnly != null) {
+                log.warn("STRICT READ-ONLY INVARIANT: Custom mutation '{}' targeting read-only entity '{}' will be strictly rejected.",
+                        fieldName, targetReadOnly.name());
+                return Optional.of(new GraphQlOperationBinding(
+                        "Mutation", fieldName, targetReadOnly, GraphQlOperationKind.VIEW_MUTATION_REJECTED, "id", "input"
+                ));
+            }
             return Optional.empty();
         }
 
@@ -318,6 +326,32 @@ public class GraphQlTypeInspector {
 
         log.info("Discovered Mutation binding: Mutation.{} -> {} ({})", fieldName, entity.name(), kind);
         return Optional.of(new GraphQlOperationBinding("Mutation", fieldName, entity, kind, idArgName, inputArgName));
+    }
+
+    private EntityMetadata findReadOnlyTargetForCustomMutation(FieldDefinition field) {
+        String returnTypeName = unwrapTypeName(field.getType());
+        EntityMetadata returnEntity = matchEntity(returnTypeName);
+        if (returnEntity != null && returnEntity.isReadOnly()) {
+            return returnEntity;
+        }
+        for (InputValueDefinition arg : field.getInputValueDefinitions()) {
+            String argTypeName = unwrapTypeName(arg.getType());
+            if (argTypeName != null) {
+                for (String suffix : new String[]{"CreateInput", "UpdateInput", "Input"}) {
+                    if (argTypeName.endsWith(suffix) && argTypeName.length() > suffix.length()) {
+                        EntityMetadata argEntity = matchEntity(argTypeName.substring(0, argTypeName.length() - suffix.length()));
+                        if (argEntity != null && argEntity.isReadOnly()) {
+                            return argEntity;
+                        }
+                    }
+                }
+                EntityMetadata directEntity = matchEntity(argTypeName);
+                if (directEntity != null && directEntity.isReadOnly()) {
+                    return directEntity;
+                }
+            }
+        }
+        return null;
     }
 
     private String resolveIdArgumentName(FieldDefinition field, EntityMetadata entity) {

@@ -3,6 +3,7 @@ package com.graphorm.graphql.security;
 import graphql.analysis.FieldComplexityCalculator;
 import graphql.analysis.FieldComplexityEnvironment;
 import graphql.schema.GraphQLOutputType;
+import graphql.schema.GraphQLType;
 import graphql.schema.GraphQLTypeUtil;
 
 /**
@@ -13,17 +14,24 @@ public class DefaultFieldComplexityCalculator implements FieldComplexityCalculat
 
     public static final int DEFAULT_SCALAR_COMPLEXITY = 1;
     public static final int DEFAULT_RELATION_COMPLEXITY = 5;
+    public static final int DEFAULT_LIST_MULTIPLIER = 2;
 
     private final int scalarComplexity;
     private final int relationComplexity;
+    private final int defaultListMultiplier;
 
     public DefaultFieldComplexityCalculator() {
-        this(DEFAULT_SCALAR_COMPLEXITY, DEFAULT_RELATION_COMPLEXITY);
+        this(DEFAULT_SCALAR_COMPLEXITY, DEFAULT_RELATION_COMPLEXITY, DEFAULT_LIST_MULTIPLIER);
     }
 
     public DefaultFieldComplexityCalculator(int scalarComplexity, int relationComplexity) {
+        this(scalarComplexity, relationComplexity, DEFAULT_LIST_MULTIPLIER);
+    }
+
+    public DefaultFieldComplexityCalculator(int scalarComplexity, int relationComplexity, int defaultListMultiplier) {
         this.scalarComplexity = Math.max(1, scalarComplexity);
         this.relationComplexity = Math.max(1, relationComplexity);
+        this.defaultListMultiplier = Math.max(1, defaultListMultiplier);
     }
 
     @Override
@@ -33,7 +41,10 @@ public class DefaultFieldComplexityCalculator implements FieldComplexityCalculat
         }
 
         GraphQLOutputType type = environment.getFieldDefinition().getType();
-        boolean isLeaf = GraphQLTypeUtil.isLeaf(type);
+        GraphQLType nonNullUnwrapped = GraphQLTypeUtil.unwrapNonNull(type);
+        boolean isList = GraphQLTypeUtil.isList(nonNullUnwrapped);
+        GraphQLType baseType = GraphQLTypeUtil.unwrapAll(type);
+        boolean isLeaf = GraphQLTypeUtil.isLeaf(baseType);
         int baseWeight = isLeaf ? scalarComplexity : relationComplexity;
 
         // Multiply child complexity if list pagination arguments are provided
@@ -53,6 +64,10 @@ public class DefaultFieldComplexityCalculator implements FieldComplexityCalculat
             }
         }
 
+        if (isList) {
+            return baseWeight + (defaultListMultiplier * Math.max(1, childComplexity));
+        }
+
         return baseWeight + childComplexity;
     }
 
@@ -62,5 +77,9 @@ public class DefaultFieldComplexityCalculator implements FieldComplexityCalculat
 
     public int getRelationComplexity() {
         return relationComplexity;
+    }
+
+    public int getDefaultListMultiplier() {
+        return defaultListMultiplier;
     }
 }
