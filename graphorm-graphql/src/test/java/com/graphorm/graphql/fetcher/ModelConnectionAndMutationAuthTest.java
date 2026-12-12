@@ -8,6 +8,7 @@ import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.query.InsertQuery;
 import com.graphorm.core.query.SelectQuery;
 import com.graphorm.core.query.UpdateQuery;
+import com.graphorm.core.tenant.TenantContext;
 import com.graphorm.graphql.binding.ArgumentBinder;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.jdbc.dialect.PostgreSqlDialect;
@@ -223,5 +224,65 @@ class ModelConnectionAndMutationAuthTest {
         assertThatThrownBy(() -> fetcher.get(env))
                 .isInstanceOf(OptimisticLockException.class)
                 .hasMessageContaining("Optimistic lock failure");
+    }
+
+    @Test
+    @DisplayName("ModelConnectionDataFetcher: Enforces tenant isolation on totalCount query for multi-tenant models")
+    void shouldEnforceTenantIsolationOnConnectionTotalCount() {
+        ModelMetadata tenantOrder = ModelMetadata.builder("TenantOrder")
+                .tableName("tenant_orders")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("tenantId", String.class).dbColumnName("tenant_id").tenantId(true).build())
+                .addPrimaryKeyField("id")
+                .multiTenant(true)
+                .tenantColumn("tenant_id")
+                .build();
+        ModelRegistry tenantReg = ModelRegistry.builder().addModel(tenantOrder).build();
+
+        java.util.concurrent.atomic.AtomicReference<SelectQuery> capturedCountQuery = new java.util.concurrent.atomic.AtomicReference<>();
+        JdbcExecutor executor = new JdbcExecutor(dummyDataSource, dialect) {
+            @Override
+            public List<Map<String, Object>> queryForList(SelectQuery query) {
+                return List.of();
+            }
+
+            @Override
+            public Optional<Map<String, Object>> queryForObject(SelectQuery query) {
+                capturedCountQuery.set(query);
+                return Optional.of(Map.of("cnt", 3));
+            }
+        };
+
+        ModelConnectionDataFetcher fetcher = new ModelConnectionDataFetcher(tenantOrder, tenantReg, executor, new ArgumentBinder(), dialect);
+        DataFetchingFieldSelectionSet totalCountSelectionSet = (DataFetchingFieldSelectionSet) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{DataFetchingFieldSelectionSet.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "contains" -> "totalCount".equals(args[0]);
+                    case "getImmediateFields" -> List.of(mockSelectedField("totalCount"));
+                    case "getFields" -> args != null && args.length > 0 ? Collections.emptyList() : List.of(mockSelectedField("totalCount"));
+                    default -> Collections.emptyList();
+                }
+        );
+
+        DataFetchingEnvironment env = (DataFetchingEnvironment) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{DataFetchingEnvironment.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getArguments" -> Collections.emptyMap();
+                    case "getSelectionSet" -> totalCountSelectionSet;
+                    default -> null;
+                }
+        );
+
+        TenantContext.runAsTenant("tenant-alpha", () -> {
+            var connection = fetcher.get(env);
+            assertThat(connection.totalCount()).isEqualTo(3);
+        });
+
+        assertThat(capturedCountQuery.get()).isNotNull();
+        BoundSql bound = new com.graphorm.jdbc.builder.SelectBuilder(dialect).build(capturedCountQuery.get());
+        assertThat(bound.sql()).contains("\"tenant_id\" = ?");
+        assertThat(bound.parameters()).contains("tenant-alpha");
     }
 }

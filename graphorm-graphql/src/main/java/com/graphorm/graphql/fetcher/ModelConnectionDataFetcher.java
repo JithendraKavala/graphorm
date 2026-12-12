@@ -12,6 +12,7 @@ import com.graphorm.core.pagination.CursorCodec;
 import com.graphorm.core.pagination.KeysetPredicateGenerator;
 import com.graphorm.core.query.OrderByClause;
 import com.graphorm.core.query.ProjectedColumn;
+import com.graphorm.core.query.QueryGuards;
 import com.graphorm.core.query.SelectQuery;
 import com.graphorm.core.query.WherePredicate;
 import com.graphorm.graphql.binding.ArgumentBinder;
@@ -88,6 +89,7 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         // Verify field-level authorization for requested fields (including nested under edges/node/*)
         FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
         Set<String> requested = new HashSet<>();
+        Set<String> nodeRequested = new HashSet<>();
         AnalyzedSelectionSet analyzedNode = null;
         if (env.getSelectionSet() != null && env.getSelectionSet().getFields() != null) {
             env.getSelectionSet().getFields().stream()
@@ -97,15 +99,17 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
             try {
                 List<SelectedField> edgeNodes = env.getSelectionSet().getFields("edges/node");
                 if (edgeNodes != null && !edgeNodes.isEmpty() && edgeNodes.get(0).getSelectionSet() != null) {
-                    analyzedNode = SelectionSetAnalyzer.analyze(edgeNodes.get(0).getSelectionSet(), model, registry);
-                    SecurityPlannerInterceptor.verifyFieldAccess(model, analyzedNode.requestedScalarFields(), authorizer);
-                    SecurityPlannerInterceptor.verifyFieldAccess(model, analyzedNode.requestedRelations().keySet(), authorizer);
+                    analyzedNode = SelectionSetAnalyzer.analyze(edgeNodes.get(0).getSelectionSet(), model, registry, authorizer);
+                    SecurityPlannerInterceptor.verifySelectionAccess(model, analyzedNode, registry, authorizer);
                 }
                 List<SelectedField> nodeFields = env.getSelectionSet().getFields("edges/node/*");
                 if (nodeFields != null) {
                     nodeFields.stream()
                             .map(SelectedField::getName)
-                            .forEach(requested::add);
+                            .forEach(name -> {
+                                requested.add(name);
+                                nodeRequested.add(name);
+                            });
                 }
             } catch (AccessDeniedException ade) {
                 throw ade;
@@ -133,23 +137,23 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
 
         if (analyzedNode != null && !analyzedNode.projectedColumns().isEmpty()) {
             List<ProjectedColumn> columns = new ArrayList<>(analyzedNode.projectedColumns());
-            Set<String> projectedExprs = new HashSet<>();
-            for (ProjectedColumn pc : columns) {
-                projectedExprs.add(pc.expression());
-                if (pc.alias() != null) {
-                    projectedExprs.add(pc.alias());
-                }
-            }
-            for (OrderByClause ob : effectiveOrderBy) {
-                FieldMetadata obField = model.findField(ob.column()).orElse(null);
-                String obDbCol = obField != null ? obField.dbColumnName() : ob.column();
-                if (!projectedExprs.contains(obDbCol) && !projectedExprs.contains(ob.column())) {
-                    String obAlias = obField != null && !obField.name().equals(obDbCol) ? obField.name() : null;
-                    columns.add(ProjectedColumn.hidden(obDbCol, obAlias));
-                    projectedExprs.add(obDbCol);
-                }
-            }
+            appendOrderByColumns(columns, effectiveOrderBy);
             builder.columns(columns);
+        } else if (env.getSelectionSet() != null) {
+            List<ProjectedColumn> columns = new ArrayList<>();
+            for (String fieldName : nodeRequested) {
+                if (model.hasField(fieldName)) {
+                    FieldMetadata field = model.getField(fieldName);
+                    if (!field.isRelation()) {
+                        String alias = !field.name().equals(field.dbColumnName()) ? field.name() : null;
+                        columns.add(ProjectedColumn.of(field.dbColumnName(), alias));
+                    }
+                }
+            }
+            appendOrderByColumns(columns, effectiveOrderBy);
+            if (!columns.isEmpty()) {
+                builder.columns(columns);
+            }
         }
 
         String after = argumentBinder.bindAfter(env);
@@ -200,15 +204,40 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
 
         Integer totalCount = null;
         if (env.getSelectionSet() != null && env.getSelectionSet().contains("totalCount")) {
-            SelectQuery countQuery = SelectQuery.from(model.tableName())
+            SelectQuery.Builder countBuilder = SelectQuery.from(model.tableName())
                     .column("COUNT(*)", "cnt")
-                    .where(where)
-                    .build();
+                    .where(where);
+            if (model.isMultiTenant()) {
+                String tenantId = QueryGuards.requireTenantContext(model, "SELECT");
+                if (tenantId != null) {
+                    countBuilder.tenantWhere(WherePredicate.equal(model.tenantColumn(), tenantId));
+                }
+            }
+            SelectQuery countQuery = countBuilder.build();
             totalCount = executor.queryForObject(countQuery)
                     .map(m -> ((Number) m.get("cnt")).intValue())
                     .orElse(0);
         }
 
         return new Connection<>(edges, pageInfo, totalCount);
+    }
+
+    private void appendOrderByColumns(List<ProjectedColumn> columns, List<OrderByClause> effectiveOrderBy) {
+        Set<String> projectedExprs = new HashSet<>();
+        for (ProjectedColumn pc : columns) {
+            projectedExprs.add(pc.expression());
+            if (pc.alias() != null) {
+                projectedExprs.add(pc.alias());
+            }
+        }
+        for (OrderByClause ob : effectiveOrderBy) {
+            FieldMetadata obField = model.findField(ob.column()).orElse(null);
+            String obDbCol = obField != null ? obField.dbColumnName() : ob.column();
+            if (!projectedExprs.contains(obDbCol) && !projectedExprs.contains(ob.column())) {
+                String obAlias = obField != null && !obField.name().equals(obDbCol) ? obField.name() : null;
+                columns.add(ProjectedColumn.hidden(obDbCol, obAlias));
+                projectedExprs.add(obDbCol);
+            }
+        }
     }
 }

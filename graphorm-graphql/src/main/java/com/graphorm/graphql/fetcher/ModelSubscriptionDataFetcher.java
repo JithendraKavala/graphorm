@@ -93,7 +93,7 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
 
         final AnalyzedSelectionSet analyzed = SelectionSetAnalyzer.analyze(env, model, registry);
         if (analyzed != null) {
-            SecurityPlannerInterceptor.verifyFieldAccess(model, analyzed.requestedScalarFields(), authorizer);
+            SecurityPlannerInterceptor.verifySelectionAccess(model, analyzed, registry, authorizer);
         }
 
         String pkField = model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().getFirst();

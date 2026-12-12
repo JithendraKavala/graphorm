@@ -1,12 +1,12 @@
 package com.graphorm.graphql.loader;
 
-import com.graphorm.core.exception.AccessDeniedException;
 import com.graphorm.core.execution.QueryExecutionEngine;
 import com.graphorm.core.metadata.EntityMetadata;
 import com.graphorm.core.metadata.FieldMetadata;
 import com.graphorm.core.metadata.ModelMetadata;
 import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.metadata.RelationMetadata;
+import com.graphorm.graphql.planner.AnalyzedSelectionSet;
 import com.graphorm.graphql.planner.FieldTreeNode;
 import com.graphorm.graphql.planner.SelectionSetAnalyzer;
 import com.graphorm.graphql.security.FieldAuthorizer;
@@ -134,31 +134,48 @@ public class BatchRelationDataLoader implements MappedBatchLoaderWithContext<Obj
 
         log.debug("Batch loading relation '{}.{}' for {} keys", sourceModel.name(), relation.relationName(), keys.size());
 
-        Set<String> selectedFields = extractSelectedFields(environment);
         FieldAuthorizer authorizer = extractAuthorizer(environment);
-
         EntityMetadata targetEntity = registry.findEntity(relation.targetModel()).orElse(null);
-        if (targetEntity != null) {
-            if (targetEntity.hasAuthRoles() && !authorizer.isAuthorized(targetEntity.authRoles())) {
-                CompletableFuture<Map<Object, Object>> failedFuture = new CompletableFuture<>();
-                failedFuture.completeExceptionally(new AccessDeniedException(
-                        "ACCESS_DENIED",
-                        "Access denied to model '" + targetEntity.name() + "' via relation '"
-                                + sourceModel.name() + "." + relation.relationName() + "'. Required roles: " + targetEntity.authRoles()
-                ));
-                return failedFuture;
-            }
-            try {
-                SecurityPlannerInterceptor.verifyFieldAccess(targetEntity, selectedFields, authorizer);
-            } catch (Exception e) {
-                CompletableFuture<Map<Object, Object>> failedFuture = new CompletableFuture<>();
-                failedFuture.completeExceptionally(e);
-                return failedFuture;
-            }
 
-            if (selectedFields.isEmpty()) {
-                selectedFields = authorizedNonPrivateFields(targetEntity, authorizer);
+        try {
+            SecurityPlannerInterceptor.verifyRelationAccess(sourceModel, relation, targetEntity, authorizer);
+        } catch (Exception e) {
+            CompletableFuture<Map<Object, Object>> failedFuture = new CompletableFuture<>();
+            failedFuture.completeExceptionally(e);
+            return failedFuture;
+        }
+
+        Set<String> selectedFields = new LinkedHashSet<>();
+        boolean hasSelectionSet = false;
+        if (environment != null && environment.getKeyContexts() != null && !environment.getKeyContexts().isEmpty()) {
+            for (Object context : environment.getKeyContexts().values()) {
+                DataFetchingFieldSelectionSet selectionSet = extractSelectionSet(context);
+                if (selectionSet != null) {
+                    hasSelectionSet = true;
+                    if (targetEntity != null) {
+                        AnalyzedSelectionSet analyzed = SelectionSetAnalyzer.analyze(selectionSet, targetEntity, registry, authorizer);
+                        try {
+                            SecurityPlannerInterceptor.verifySelectionAccess(targetEntity, analyzed, registry, authorizer);
+                        } catch (Exception e) {
+                            CompletableFuture<Map<Object, Object>> failedFuture = new CompletableFuture<>();
+                            failedFuture.completeExceptionally(e);
+                            return failedFuture;
+                        }
+                        selectedFields.addAll(analyzed.completeProjectedFields());
+                    } else {
+                        Map<String, FieldTreeNode> tree = SelectionSetAnalyzer.extractTree(selectionSet);
+                        tree.values().stream().map(FieldTreeNode::name).forEach(selectedFields::add);
+                    }
+                }
             }
+        }
+
+        if (targetEntity != null && !hasSelectionSet && selectedFields.isEmpty()) {
+            selectedFields.addAll(authorizedNonPrivateFields(targetEntity, authorizer));
+        }
+        if (targetEntity != null && selectedFields.isEmpty()) {
+            SelectionSetAnalyzer.selectMinimalField(targetEntity)
+                    .ifPresent(f -> selectedFields.add(f.name()));
         }
 
         final Set<String> effectiveSelectedFields = selectedFields;
@@ -195,27 +212,13 @@ public class BatchRelationDataLoader implements MappedBatchLoaderWithContext<Obj
         }
     }
 
-    private Set<String> extractSelectedFields(BatchLoaderEnvironment environment) {
-        if (environment == null || environment.getKeyContexts() == null || environment.getKeyContexts().isEmpty()) {
-            return Collections.emptySet();
+    private DataFetchingFieldSelectionSet extractSelectionSet(Object context) {
+        if (context instanceof RelationLoadContext rlc) {
+            return rlc.selectionSet();
+        } else if (context instanceof DataFetchingFieldSelectionSet ss) {
+            return ss;
         }
-
-        Set<String> fields = new LinkedHashSet<>();
-        for (Object context : environment.getKeyContexts().values()) {
-            DataFetchingFieldSelectionSet selectionSet = null;
-            if (context instanceof RelationLoadContext rlc) {
-                selectionSet = rlc.selectionSet();
-            } else if (context instanceof DataFetchingFieldSelectionSet ss) {
-                selectionSet = ss;
-            }
-            if (selectionSet != null) {
-                Map<String, FieldTreeNode> tree = SelectionSetAnalyzer.extractTree(selectionSet);
-                tree.values().stream()
-                        .map(FieldTreeNode::name)
-                        .forEach(fields::add);
-            }
-        }
-        return fields;
+        return null;
     }
 
     private FieldAuthorizer extractAuthorizer(BatchLoaderEnvironment environment) {

@@ -220,6 +220,12 @@ public final class MigrationManager {
 
     /**
      * Automatically diffs the baseline against the target ModelRegistry and generates a new migration file.
+     * <p>
+     * Destructive schema changes (e.g. dropping tables, columns, enums, changing column types, or
+     * tightening nullability) are blocked by default. Callers that intentionally want to generate
+     * destructive migrations must opt in explicitly via
+     * {@link #generate(String, Path, ModelRegistry, Connection, String, boolean)} with
+     * {@code allowDestructive = true}.
      *
      * @param migrationName  human-readable migration description (e.g. "add_users")
      * @param migrationsDir  directory to store migration scripts
@@ -227,12 +233,13 @@ public final class MigrationManager {
      * @param conn           active JDBC connection (or null if generating from scratch)
      * @param schemaName     schema name (e.g. "public")
      * @return path to generated migration.sql, or empty if no changes detected
-     * @throws SQLException if catalog introspection fails
-     * @throws IOException  if file writing fails
+     * @throws SQLException       if catalog introspection fails
+     * @throws IOException        if file writing fails
+     * @throws MigrationException if destructive changes are detected
      */
     public Optional<Path> generate(String migrationName, Path migrationsDir, ModelRegistry targetRegistry,
                                   Connection conn, String schemaName) throws SQLException, IOException {
-        return generate(migrationName, migrationsDir, targetRegistry, conn, schemaName, true);
+        return generate(migrationName, migrationsDir, targetRegistry, conn, schemaName, false);
     }
 
     /**
@@ -275,9 +282,10 @@ public final class MigrationManager {
         if (!destructive.isEmpty()) {
             if (!allowDestructive) {
                 String details = destructive.stream()
-                        .map(DestructiveChange::description)
+                        .map(dc -> "[" + dc.type() + "] " + dc.description())
                         .collect(java.util.stream.Collectors.joining("; "));
-                throw new MigrationException("Destructive schema changes detected and blocked: " + details);
+                throw new MigrationException(
+                        "Destructive schema changes detected and blocked (pass allowDestructive=true to opt in): " + details);
             }
             for (DestructiveChange dc : destructive) {
                 log.warn("Destructive migration change detected: [{}] {}", dc.type(), dc.description());

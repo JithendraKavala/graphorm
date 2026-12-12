@@ -6,10 +6,16 @@ import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.metadata.RelationMetadata;
 import com.graphorm.core.metadata.RelationType;
 import com.graphorm.core.metadata.ViewModelMetadata;
+import com.graphorm.core.query.ProjectedColumn;
 import com.graphorm.core.query.SelectQuery;
+import com.graphorm.core.tenant.TenantContext;
 import com.graphorm.graphql.binding.ArgumentBinder;
 import com.graphorm.graphql.engine.GraphOrmGraphQlEngine;
+import com.graphorm.graphql.fetcher.ModelCreateDataFetcher;
+import com.graphorm.graphql.fetcher.ModelRelationDataFetcher;
+import com.graphorm.graphql.fetcher.ModelUpdateDataFetcher;
 import com.graphorm.graphql.fetcher.ViewListDataFetcher;
+import com.graphorm.jdbc.relation.BatchRelationLoader;
 import com.graphorm.jdbc.dialect.PostgreSqlDialect;
 import com.graphorm.jdbc.executor.JdbcExecutor;
 import graphql.ExecutionInput;
@@ -21,8 +27,11 @@ import org.junit.jupiter.api.Test;
 import javax.sql.DataSource;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -290,5 +299,370 @@ class FieldAuthorizationTest {
 
         fetcher.get(envWithHugeLimit);
         assertThat(captured.get().limit()).isEqualTo(50);
+    }
+
+    @Test
+    @DisplayName("P1: Enforces @private on to-one, to-many, nested, and @private+@auth relationships at runtime while preserving public relationships")
+    void testPrivateRelationshipsEnforcedAtRuntime() throws Exception {
+        ModelMetadata profile = ModelMetadata.builder("Profile")
+                .tableName("profiles")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("bio", String.class).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata audit = ModelMetadata.builder("AuditLog")
+                .tableName("audit_logs")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("userId", Long.class).dbColumnName("user_id").build())
+                .addField(FieldMetadata.builder("entry", String.class).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata dept = ModelMetadata.builder("Department")
+                .tableName("departments")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("name", String.class).build())
+                .addField(FieldMetadata.builder("users", Object.class).typeName("User")
+                        .relation("users").build())
+                .addRelation(RelationMetadata.builder("users")
+                        .relationType(RelationType.ONE_TO_MANY)
+                        .sourceModel("Department")
+                        .targetModel("User")
+                        .foreignKeyField("departmentId")
+                        .referenceField("id")
+                        .build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata user = ModelMetadata.builder("User")
+                .tableName("users")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("name", String.class).build())
+                .addField(FieldMetadata.builder("departmentId", Long.class).dbColumnName("department_id").build())
+                .addField(FieldMetadata.builder("profileId", Long.class).dbColumnName("profile_id").isPrivate(true).build())
+                .addField(FieldMetadata.builder("department", Object.class).typeName("Department")
+                        .relation("department").build())
+                .addField(FieldMetadata.builder("secretProfile", Object.class).typeName("Profile")
+                        .relation("secretProfile").isPrivate(true).build())
+                .addField(FieldMetadata.builder("secretAudits", Object.class).typeName("AuditLog")
+                        .relation("secretAudits").isPrivate(true).build())
+                .addField(FieldMetadata.builder("privateAdminAudits", Object.class).typeName("AuditLog")
+                        .relation("privateAdminAudits").isPrivate(true).authRoles(List.of("ADMIN")).build())
+                .addRelation(RelationMetadata.builder("department")
+                        .relationType(RelationType.MANY_TO_ONE).sourceModel("User").targetModel("Department")
+                        .foreignKeyField("departmentId").referenceField("id").build())
+                .addRelation(RelationMetadata.builder("secretProfile")
+                        .relationType(RelationType.ONE_TO_ONE).sourceModel("User").targetModel("Profile")
+                        .foreignKeyField("profileId").referenceField("id").build())
+                .addRelation(RelationMetadata.builder("secretAudits")
+                        .relationType(RelationType.ONE_TO_MANY).sourceModel("User").targetModel("AuditLog")
+                        .foreignKeyField("userId").referenceField("id").build())
+                .addRelation(RelationMetadata.builder("privateAdminAudits")
+                        .relationType(RelationType.ONE_TO_MANY).sourceModel("User").targetModel("AuditLog")
+                        .foreignKeyField("userId").referenceField("id").build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelRegistry reg = ModelRegistry.builder()
+                .addModel(profile)
+                .addModel(audit)
+                .addModel(dept)
+                .addModel(user)
+                .build();
+
+        // Intentionally expose private relations in custom SDL to verify runtime enforcement
+        String customSdl = """
+                directive @auth(roles: [String!]!) on FIELD_DEFINITION
+                type Profile { id: ID! bio: String! }
+                type AuditLog { id: ID! entry: String! }
+                type Department { id: ID! name: String! users: [User!]! }
+                type User {
+                  id: ID!
+                  name: String!
+                  department: Department
+                  secretProfile: Profile
+                  secretAudits: [AuditLog!]!
+                  privateAdminAudits: [AuditLog!]! @auth(roles: ["ADMIN"])
+                }
+                type Query {
+                  users: [User!]!
+                  departments: [Department!]!
+                }
+                """;
+
+        JdbcExecutor stubExec = new JdbcExecutor(dummyDataSource, new PostgreSqlDialect()) {
+            @Override
+            public List<Map<String, Object>> queryForList(SelectQuery query) {
+                if ("departments".equals(query.source().identifier())) {
+                    return List.of(Map.of("id", 10L, "name", "Engineering"));
+                }
+                if ("users".equals(query.source().identifier())) {
+                    return List.of(Map.of("id", 1L, "name", "Alice", "department_id", 10L, "profile_id", 99L));
+                }
+                return List.of(Map.of("id", 99L, "bio", "Secret", "entry", "Secret", "user_id", 1L));
+            }
+        };
+
+        // Even an ADMIN caller must be blocked from @private relationships
+        GraphOrmGraphQlEngine adminEngine = GraphOrmGraphQlEngine.builder()
+                .modelRegistry(reg)
+                .executor(stubExec)
+                .schema(customSdl)
+                .fieldAuthorizer(roles -> true)
+                .build();
+
+        // 1. Private to-one relationship
+        ExecutionResult toOne = adminEngine.execute("query { users { id secretProfile { id bio } } }");
+        assertThat(toOne.getErrors()).isNotEmpty();
+        assertThat(toOne.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        // 2. Private to-many relationship
+        ExecutionResult toMany = adminEngine.execute("query { users { id secretAudits { id entry } } }");
+        assertThat(toMany.getErrors()).isNotEmpty();
+        assertThat(toMany.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        // 3. Relationship with both @private and @auth (denied even to ADMIN)
+        ExecutionResult privateAndAuth = adminEngine.execute("query { users { id privateAdminAudits { id entry } } }");
+        assertThat(privateAndAuth.getErrors()).isNotEmpty();
+        assertThat(privateAndAuth.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        // 4. Nested private relationship traversal
+        ExecutionResult nested = adminEngine.execute("query { departments { id name users { id secretProfile { bio } } } }");
+        assertThat(nested.getErrors()).isNotEmpty();
+        assertThat(nested.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        // 5. Public relationship still works cleanly
+        ExecutionResult publicRel = adminEngine.execute("query { users { id name department { id name } } }");
+        assertThat(publicRel.getErrors()).isEmpty();
+        Map<String, Object> data = publicRel.getData();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> users = (List<Map<String, Object>>) data.get("users");
+        assertThat(users).hasSize(1);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> userDept = (Map<String, Object>) users.getFirst().get("department");
+        assertThat(userDept).containsEntry("name", "Engineering");
+
+        // 6. Direct ModelRelationDataFetcher enforcement (outside GraphQL query planner)
+        BatchRelationLoader batchLoader = new BatchRelationLoader(stubExec, reg);
+        ModelRelationDataFetcher directPrivateFetcher = new ModelRelationDataFetcher(
+                user, user.getRelation("secretProfile"), reg, batchLoader
+        );
+        DataFetchingEnvironment directEnv = (DataFetchingEnvironment) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{DataFetchingEnvironment.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getSource" -> Map.of("id", 1L, "profile_id", 99L);
+                    case "getGraphQlContext" -> graphql.GraphQLContext.newContext()
+                            .of(FieldAuthorizer.class, (FieldAuthorizer) roles -> true)
+                            .build();
+                    default -> null;
+                }
+        );
+        assertThatThrownBy(() -> directPrivateFetcher.get(directEnv))
+                .isInstanceOf(com.graphorm.core.exception.AccessDeniedException.class)
+                .hasMessageContaining("secretProfile");
+    }
+
+    @Test
+    @DisplayName("P2: Metadata-only (__typename) queries succeed without ACCESS_DENIED and project only minimal columns across list, single, connection, relation, and view fetchers")
+    void testMetadataOnlyTypenameQueriesWithPrivateAndAuthFields() {
+        ModelMetadata dept = ModelMetadata.builder("Department")
+                .tableName("departments")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("name", String.class).build())
+                .addField(FieldMetadata.builder("budget", Double.class).authRoles(List.of("FINANCE")).build())
+                .addField(FieldMetadata.builder("internalCode", String.class).isPrivate(true).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata user = ModelMetadata.builder("User")
+                .tableName("users")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("username", String.class).build())
+                .addField(FieldMetadata.builder("ssn", String.class).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("passwordHash", String.class).dbColumnName("password_hash").isPrivate(true).build())
+                .addField(FieldMetadata.builder("departmentId", Long.class).dbColumnName("department_id").build())
+                .addField(FieldMetadata.builder("department", Object.class).typeName("Department")
+                        .relation("department").build())
+                .addRelation(RelationMetadata.builder("department")
+                        .relationType(RelationType.MANY_TO_ONE).sourceModel("User").targetModel("Department")
+                        .foreignKeyField("departmentId").referenceField("id").build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ViewModelMetadata userView = ViewModelMetadata.builder("UserSummary")
+                .viewName("vw_user_summary")
+                .databaseBacked(true)
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("username", String.class).build())
+                .addField(FieldMetadata.builder("adminNotes", String.class).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("internalSecret", String.class).isPrivate(true).build())
+                .build();
+
+        ModelRegistry reg = ModelRegistry.builder()
+                .addModel(dept)
+                .addModel(user)
+                .addViewModel(userView)
+                .build();
+
+        String customSdl = """
+                directive @auth(roles: [String!]!) on FIELD_DEFINITION
+                type Department { id: ID! name: String! budget: Float @auth(roles: ["FINANCE"]) }
+                type User {
+                  id: ID!
+                  username: String!
+                  ssn: String @auth(roles: ["ADMIN"])
+                  department: Department
+                }
+                type UserEdge { node: User! cursor: String! }
+                type PageInfo { hasNextPage: Boolean! hasPreviousPage: Boolean! startCursor: String endCursor: String }
+                type UserConnection { edges: [UserEdge!]! pageInfo: PageInfo! totalCount: Int }
+                type UserSummary {
+                  id: ID!
+                  username: String!
+                  adminNotes: String @auth(roles: ["ADMIN"])
+                }
+                type UserSummaryEdge { node: UserSummary! cursor: String! }
+                type UserSummaryConnection { edges: [UserSummaryEdge!]! pageInfo: PageInfo! totalCount: Int }
+                type Query {
+                  users: [User!]!
+                  user(id: ID!): User
+                  usersConnection(first: Int): UserConnection!
+                  userSummaries: [UserSummary!]!
+                  userSummary(id: ID!): UserSummary
+                  userSummariesConnection(first: Int): UserSummaryConnection!
+                }
+                """;
+
+        List<SelectQuery> executedQueries = Collections.synchronizedList(new ArrayList<>());
+        JdbcExecutor trackingExec = new JdbcExecutor(dummyDataSource, new PostgreSqlDialect()) {
+            @Override
+            public List<Map<String, Object>> queryForList(SelectQuery query) {
+                executedQueries.add(query);
+                if ("departments".equals(query.source().identifier())) {
+                    return List.of(Map.of("id", 5L));
+                }
+                return List.of(Map.of("id", 1L, "department_id", 5L));
+            }
+
+            @Override
+            public Optional<Map<String, Object>> queryForObject(SelectQuery query) {
+                executedQueries.add(query);
+                return Optional.of(Map.of("id", 1L));
+            }
+        };
+
+        GraphOrmGraphQlEngine unprivEngine = GraphOrmGraphQlEngine.builder()
+                .modelRegistry(reg)
+                .executor(trackingExec)
+                .schema(customSdl)
+                .fieldAuthorizer(roles -> false)
+                .build();
+
+        // 1. ModelListDataFetcher: { users { __typename } }
+        executedQueries.clear();
+        ExecutionResult listRes = unprivEngine.execute("query { users { __typename } }");
+        assertThat(listRes.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(1);
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+
+        // 2. ModelSingleDataFetcher: { user(id: 1) { __typename } }
+        executedQueries.clear();
+        ExecutionResult singleRes = unprivEngine.execute("query { user(id: 1) { __typename } }");
+        assertThat(singleRes.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(1);
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+
+        // 3. ModelConnectionDataFetcher: { usersConnection { __typename edges { node { __typename } } } }
+        executedQueries.clear();
+        ExecutionResult connRes = unprivEngine.execute("query { usersConnection { __typename edges { node { __typename } } } }");
+        assertThat(connRes.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(1);
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+
+        // 4. ModelRelationDataFetcher + BatchRelationDataLoader: { users { id department { __typename } } }
+        executedQueries.clear();
+        ExecutionResult relRes = unprivEngine.execute("query { users { id department { __typename } } }");
+        assertThat(relRes.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(2);
+        SelectQuery deptQuery = executedQueries.get(1);
+        assertThat(deptQuery.columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+
+        // 5. ViewListDataFetcher: { userSummaries { __typename } }
+        executedQueries.clear();
+        ExecutionResult viewListRes = unprivEngine.execute("query { userSummaries { __typename } }");
+        assertThat(viewListRes.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(1);
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+
+        // 6. ViewSingleDataFetcher: { userSummary(id: 1) { __typename } }
+        executedQueries.clear();
+        ExecutionResult viewSingleRes = unprivEngine.execute("query { userSummary(id: 1) { __typename } }");
+        assertThat(viewSingleRes.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(1);
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+
+        // 7. ViewConnectionDataFetcher: { userSummariesConnection { __typename edges { node { __typename } } } }
+        executedQueries.clear();
+        ExecutionResult viewConnRes = unprivEngine.execute("query { userSummariesConnection { __typename edges { node { __typename } } } }");
+        assertThat(viewConnRes.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(1);
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+
+        // 8. Normal queries continue enforcing @auth and @private
+        ExecutionResult deniedSsn = unprivEngine.execute("query { users { id ssn } }");
+        assertThat(deniedSsn.getErrors()).isNotEmpty();
+        assertThat(deniedSsn.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        ExecutionResult deniedViewAuth = unprivEngine.execute("query { userSummaries { id adminNotes } }");
+        assertThat(deniedViewAuth.getErrors()).isNotEmpty();
+        assertThat(deniedViewAuth.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        // 9. Security audit: ArgumentBinder blocks @private via dbColumnName & mutations reject @private input
+        ArgumentBinder binder = new ArgumentBinder();
+        DataFetchingEnvironment dbColEnv = (DataFetchingEnvironment) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{DataFetchingEnvironment.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getArgument" -> "where".equals(args[0]) ? Map.of("password_hash", Map.of("eq", "x")) : null;
+                    case "getGraphQlContext" -> graphql.GraphQLContext.newContext()
+                            .of(FieldAuthorizer.class, (FieldAuthorizer) roles -> true)
+                            .build();
+                    default -> null;
+                }
+        );
+        assertThatThrownBy(() -> binder.bindWhere(dbColEnv, user))
+                .isInstanceOf(com.graphorm.core.exception.AccessDeniedException.class);
+
+        ModelCreateDataFetcher createFetcher = new ModelCreateDataFetcher(user, trackingExec);
+        DataFetchingEnvironment createEnv = (DataFetchingEnvironment) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{DataFetchingEnvironment.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getArgument" -> "input".equals(args[0]) ? Map.of("username", "bob", "passwordHash", "tampered") : null;
+                    case "containsArgument" -> "input".equals(args[0]);
+                    case "getGraphQlContext" -> graphql.GraphQLContext.newContext()
+                            .of(FieldAuthorizer.class, (FieldAuthorizer) roles -> true)
+                            .build();
+                    default -> null;
+                }
+        );
+        assertThatThrownBy(() -> createFetcher.get(createEnv))
+                .isInstanceOf(com.graphorm.core.exception.AccessDeniedException.class);
     }
 }

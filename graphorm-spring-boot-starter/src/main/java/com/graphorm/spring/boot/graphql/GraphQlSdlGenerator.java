@@ -54,13 +54,16 @@ public final class GraphQlSdlGenerator {
                 sb.append("\n");
             }
             for (RelationMetadata rel : model.relations()) {
+                FieldMetadata relField = findRelationField(model, rel);
+                if (relField != null && relField.isPrivate()) {
+                    continue;
+                }
                 String targetType = rel.targetModel();
                 if (rel.relationType().isToMany()) {
                     sb.append("  ").append(rel.relationName()).append(": [").append(targetType).append("!]!");
                 } else {
                     sb.append("  ").append(rel.relationName()).append(": ").append(targetType);
                 }
-                FieldMetadata relField = model.findField(rel.relationName()).orElse(null);
                 if (relField != null) {
                     appendAuthDirective(sb, relField);
                 }
@@ -211,6 +214,17 @@ public final class GraphQlSdlGenerator {
         }
 
         return sb.toString();
+    }
+
+    private static FieldMetadata findRelationField(ModelMetadata model, RelationMetadata rel) {
+        FieldMetadata direct = model.findField(rel.relationName()).orElse(null);
+        if (direct != null) {
+            return direct;
+        }
+        return model.fields().stream()
+                .filter(f -> f.isRelation() && rel.relationName().equals(f.relationName()))
+                .findFirst()
+                .orElse(null);
     }
 
     private static void appendAuthDirective(StringBuilder sb, FieldMetadata field) {

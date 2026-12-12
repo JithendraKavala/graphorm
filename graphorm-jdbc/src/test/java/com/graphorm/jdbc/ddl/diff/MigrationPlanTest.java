@@ -120,17 +120,43 @@ class MigrationPlanTest {
         assertThat(m1.get()).isNotEqualTo(m2.get());
 
         var regEmpty = com.graphorm.core.metadata.ModelRegistry.builder().build();
-        var returnedTable = new java.util.concurrent.atomic.AtomicBoolean(false);
-        java.sql.ResultSet tablesRs = (java.sql.ResultSet) java.lang.reflect.Proxy.newProxyInstance(
-                java.sql.ResultSet.class.getClassLoader(),
-                new Class<?>[]{java.sql.ResultSet.class},
-                (p, m, args) -> {
-                    if ("next".equals(m.getName())) return Boolean.valueOf(returnedTable.compareAndSet(false, true));
-                    if ("getString".equals(m.getName()) && "table_name".equals(args[0])) return "legacy_table";
-                    if ("isClosed".equals(m.getName())) return Boolean.FALSE;
-                    return null;
-                }
-        );
+        java.util.function.Supplier<java.sql.Connection> legacyTableConnSupplier = () -> {
+            var returnedTable = new java.util.concurrent.atomic.AtomicBoolean(false);
+            java.sql.ResultSet tablesRs = (java.sql.ResultSet) java.lang.reflect.Proxy.newProxyInstance(
+                    java.sql.ResultSet.class.getClassLoader(),
+                    new Class<?>[]{java.sql.ResultSet.class},
+                    (p, m, args) -> {
+                        if ("next".equals(m.getName())) return Boolean.valueOf(returnedTable.compareAndSet(false, true));
+                        if ("getString".equals(m.getName()) && "table_name".equals(args[0])) return "legacy_table";
+                        if ("isClosed".equals(m.getName())) return Boolean.FALSE;
+                        return null;
+                    }
+            );
+            java.sql.ResultSet emptyRs = (java.sql.ResultSet) java.lang.reflect.Proxy.newProxyInstance(
+                    java.sql.ResultSet.class.getClassLoader(),
+                    new Class<?>[]{java.sql.ResultSet.class},
+                    (p, m, args) -> {
+                        if ("next".equals(m.getName()) || "isClosed".equals(m.getName())) return Boolean.FALSE;
+                        return null;
+                    }
+            );
+            return (java.sql.Connection) java.lang.reflect.Proxy.newProxyInstance(
+                    java.sql.Connection.class.getClassLoader(),
+                    new Class<?>[]{java.sql.Connection.class},
+                    (p, m, args) -> {
+                        if ("prepareStatement".equals(m.getName())) {
+                            String sql = (String) args[0];
+                            java.sql.ResultSet chosen = sql.contains("information_schema.tables") ? tablesRs : emptyRs;
+                            return (java.sql.PreparedStatement) java.lang.reflect.Proxy.newProxyInstance(
+                                    java.sql.PreparedStatement.class.getClassLoader(),
+                                    new Class<?>[]{java.sql.PreparedStatement.class},
+                                    (pp, pm, pa) -> "executeQuery".equals(pm.getName()) ? chosen : null
+                            );
+                        }
+                        return null;
+                    }
+            );
+        };
         java.sql.ResultSet emptyRs = (java.sql.ResultSet) java.lang.reflect.Proxy.newProxyInstance(
                 java.sql.ResultSet.class.getClassLoader(),
                 new Class<?>[]{java.sql.ResultSet.class},
@@ -139,25 +165,44 @@ class MigrationPlanTest {
                     return null;
                 }
         );
-        java.sql.Connection conn = (java.sql.Connection) java.lang.reflect.Proxy.newProxyInstance(
-                java.sql.Connection.class.getClassLoader(),
-                new Class<?>[]{java.sql.Connection.class},
-                (p, m, args) -> {
-                    if ("prepareStatement".equals(m.getName())) {
-                        String sql = (String) args[0];
-                        java.sql.ResultSet chosen = sql.contains("information_schema.tables") ? tablesRs : emptyRs;
-                        return (java.sql.PreparedStatement) java.lang.reflect.Proxy.newProxyInstance(
-                                java.sql.PreparedStatement.class.getClassLoader(),
-                                new Class<?>[]{java.sql.PreparedStatement.class},
-                                (pp, pm, pa) -> "executeQuery".equals(pm.getName()) ? chosen : null
-                        );
-                    }
-                    return null;
-                }
-        );
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> manager.generate("drop_legacy", tempDir, regEmpty, conn, "public", false))
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> manager.generate("drop_legacy", tempDir, regEmpty, legacyTableConnSupplier.get(), "public", false))
                 .isInstanceOf(com.graphorm.jdbc.migration.MigrationException.class)
                 .hasMessageContaining("Destructive schema changes detected and blocked");
+        // Default 5-arg generate() must ALSO block destructive changes by default
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> manager.generate("drop_legacy_default", tempDir, regEmpty, legacyTableConnSupplier.get(), "public"))
+                .isInstanceOf(com.graphorm.jdbc.migration.MigrationException.class)
+                .hasMessageContaining("Destructive schema changes detected and blocked")
+                .hasMessageContaining("DROP_TABLE")
+                .hasMessageContaining("legacy_table")
+                .hasMessageContaining("allowDestructive=true");
+        // Explicit opt-in with allowDestructive=true succeeds and preserves warning comments and folder naming
+        var optInDir = tempDir.resolve("opt_in_destructive");
+        var optInGenerated = manager.generate("drop_legacy_opt_in", optInDir, regEmpty, legacyTableConnSupplier.get(), "public", true);
+        assertThat(optInGenerated).isPresent();
+        assertThat(optInGenerated.get().getFileName().toString()).isEqualTo("migration.sql");
+        assertThat(optInGenerated.get().getParent().getFileName().toString()).endsWith("_drop_legacy_opt_in");
+        String optInSql = java.nio.file.Files.readString(optInGenerated.get());
+        assertThat(optInSql).contains("WARNING [DROP_TABLE]").contains("DROP TABLE IF EXISTS \"legacy_table\"");
+
+        // Non-destructive additive change succeeds with default 5-arg generate()
+        var additiveModel = com.graphorm.core.metadata.ModelMetadata.builder("LegacyItem")
+                .tableName("legacy_table")
+                .addField(com.graphorm.core.metadata.FieldMetadata.builder("id", Integer.class).primaryKey(true).build())
+                .build();
+        var newTableModel = com.graphorm.core.metadata.ModelMetadata.builder("AuditEntry")
+                .tableName("audit_entries")
+                .addField(com.graphorm.core.metadata.FieldMetadata.builder("id", Integer.class).primaryKey(true).build())
+                .build();
+        var regAdditive = com.graphorm.core.metadata.ModelRegistry.builder()
+                .addModel(additiveModel)
+                .addModel(newTableModel)
+                .build();
+        var nonDestructiveDir = tempDir.resolve("non_destructive");
+        var additiveGenerated = manager.generate("add_audit_entries", nonDestructiveDir, regAdditive, legacyTableConnSupplier.get(), "public");
+        assertThat(additiveGenerated).isPresent();
+        assertThat(additiveGenerated.get().getParent().getFileName().toString()).endsWith("_add_audit_entries");
+        String additiveSql = java.nio.file.Files.readString(additiveGenerated.get());
+        assertThat(additiveSql).contains("CREATE TABLE IF NOT EXISTS \"audit_entries\"");
         var rollbackCalled = new java.util.concurrent.atomic.AtomicBoolean(false);
         var commitCalled = new java.util.concurrent.atomic.AtomicBoolean(false);
         java.nio.file.Path applyDir = tempDir.resolve("apply_rollback");

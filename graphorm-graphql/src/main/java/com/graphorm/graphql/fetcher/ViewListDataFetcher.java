@@ -101,13 +101,12 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
 
         if (analyzed != null) {
             FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
-            SecurityPlannerInterceptor.verifyFieldAccess(view, analyzed.requestedScalarFields(), authorizer);
+            SecurityPlannerInterceptor.verifySelectionAccess(view, analyzed, registry, authorizer);
         }
 
         Set<String> selectedFieldNames = null;
-        if (analyzed != null && !analyzed.requestedScalarFields().isEmpty()) {
-            selectedFieldNames = new LinkedHashSet<>(analyzed.requestedScalarFields());
-            selectedFieldNames.addAll(analyzed.hiddenDependencyFields());
+        if (analyzed != null && !analyzed.completeProjectedFields().isEmpty()) {
+            selectedFieldNames = new LinkedHashSet<>(analyzed.completeProjectedFields());
         }
 
         ViewQueryPlanner.ViewQueryBuilder builder = ViewQueryPlanner.plan(view, registry, selectedFieldNames, dialect);

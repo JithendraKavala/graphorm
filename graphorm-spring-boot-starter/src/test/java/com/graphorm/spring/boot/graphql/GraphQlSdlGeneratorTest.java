@@ -3,6 +3,8 @@ package com.graphorm.spring.boot.graphql;
 import com.graphorm.core.metadata.FieldMetadata;
 import com.graphorm.core.metadata.ModelMetadata;
 import com.graphorm.core.metadata.ModelRegistry;
+import com.graphorm.core.metadata.RelationMetadata;
+import com.graphorm.core.metadata.RelationType;
 import com.graphorm.core.metadata.ViewModelMetadata;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -231,4 +233,67 @@ class GraphQlSdlGeneratorTest {
         assertThat(sdl).doesNotContain("passwordHash");
         assertThat(sdl).doesNotContain("internalAuditToken");
     }
+
+    @Test
+    @DisplayName("Should exclude @private to-one and to-many relationships (even with @auth) while preserving public and @auth relationships")
+    void shouldExcludePrivateRelationshipsFromSdl() {
+        ModelMetadata profileModel = ModelMetadata.builder("Profile")
+                .tableName("profiles")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("bio", String.class).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata auditModel = ModelMetadata.builder("AuditLog")
+                .tableName("audit_logs")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata deptModel = ModelMetadata.builder("Department")
+                .tableName("departments")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("name", String.class).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata userModel = ModelMetadata.builder("User")
+                .tableName("users")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("username", String.class).build())
+                .addField(FieldMetadata.builder("department", Department.class).typeName("Department")
+                        .relation("department").build())
+                .addField(FieldMetadata.builder("secretProfile", Object.class).typeName("Profile")
+                        .relation("secretProfile").isPrivate(true).build())
+                .addField(FieldMetadata.builder("secretAudits", Object.class).typeName("AuditLog")
+                        .relation("secretAudits").isPrivate(true).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("adminAudits", Object.class).typeName("AuditLog")
+                        .relation("adminAudits").authRoles(List.of("ADMIN")).build())
+                .addRelation(RelationMetadata.builder("department")
+                        .relationType(RelationType.MANY_TO_ONE).sourceModel("User").targetModel("Department").build())
+                .addRelation(RelationMetadata.builder("secretProfile")
+                        .relationType(RelationType.ONE_TO_ONE).sourceModel("User").targetModel("Profile").build())
+                .addRelation(RelationMetadata.builder("secretAudits")
+                        .relationType(RelationType.ONE_TO_MANY).sourceModel("User").targetModel("AuditLog").build())
+                .addRelation(RelationMetadata.builder("adminAudits")
+                        .relationType(RelationType.ONE_TO_MANY).sourceModel("User").targetModel("AuditLog").build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelRegistry registry = ModelRegistry.builder()
+                .addModel(profileModel)
+                .addModel(auditModel)
+                .addModel(deptModel)
+                .addModel(userModel)
+                .build();
+
+        String sdl = GraphQlSdlGenerator.generate(registry);
+
+        assertThat(sdl).contains("department: Department");
+        assertThat(sdl).contains("adminAudits: [AuditLog!]! @auth(roles: [\"ADMIN\"])");
+        assertThat(sdl).doesNotContain("secretProfile");
+        assertThat(sdl).doesNotContain("secretAudits");
+    }
+
+    private static final class Department {}
 }

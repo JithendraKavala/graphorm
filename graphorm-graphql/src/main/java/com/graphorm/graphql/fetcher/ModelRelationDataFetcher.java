@@ -2,7 +2,6 @@ package com.graphorm.graphql.fetcher;
 
 import com.graphorm.jdbc.dialect.PostgreSqlDialect;
 
-import com.graphorm.core.exception.AccessDeniedException;
 import com.graphorm.core.metadata.EntityMetadata;
 import com.graphorm.core.metadata.FieldMetadata;
 import com.graphorm.core.metadata.ModelMetadata;
@@ -68,26 +67,16 @@ public class ModelRelationDataFetcher implements DataFetcher<Object> {
     @Override
     @SuppressWarnings("unchecked")
     public Object get(DataFetchingEnvironment env) {
-        // Enforce target entity model-level and field-level authorization (P0.3)
+        // Enforce relation-level (@private / @auth), target entity model-level, and field/nested selection authorization (P0.3 / P1)
         EntityMetadata targetEntity = registry.findEntity(relation.targetModel()).orElse(null);
         FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
-        if (targetEntity != null && targetEntity.hasAuthRoles()) {
-            if (!authorizer.isAuthorized(targetEntity.authRoles())) {
-                log.warn("Access denied to relation target entity '{}' via '{}.{}'. Required roles: {}, user roles: {}",
-                        targetEntity.name(), entity.name(), relation.relationName(), targetEntity.authRoles(), authorizer.getCurrentRoles());
-                throw new AccessDeniedException(
-                        "ACCESS_DENIED",
-                        "Access denied to model '" + targetEntity.name() + "' via relation '" + entity.name() + "." + relation.relationName()
-                                + "'. Required roles: " + targetEntity.authRoles()
-                );
-            }
-        }
+        SecurityPlannerInterceptor.verifyRelationAccess(entity, relation, targetEntity, authorizer);
 
         AnalyzedSelectionSet analyzed = targetEntity != null
                 ? SelectionSetAnalyzer.analyze(env, targetEntity, registry)
                 : null;
         if (targetEntity != null && analyzed != null) {
-            SecurityPlannerInterceptor.verifyFieldAccess(targetEntity, analyzed.requestedScalarFields(), authorizer);
+            SecurityPlannerInterceptor.verifySelectionAccess(targetEntity, analyzed, registry, authorizer);
         }
 
         Object source = env.getSource();

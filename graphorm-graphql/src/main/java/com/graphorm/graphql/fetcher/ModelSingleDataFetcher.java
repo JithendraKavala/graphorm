@@ -97,7 +97,7 @@ public class ModelSingleDataFetcher implements DataFetcher<Map<String, Object>> 
 
         if (analyzed != null) {
             FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
-            SecurityPlannerInterceptor.verifyFieldAccess(model, analyzed.requestedScalarFields(), authorizer);
+            SecurityPlannerInterceptor.verifySelectionAccess(model, analyzed, registry, authorizer);
         }
 
         SelectQuery.Builder builder = SelectBuilder.forEntity(model, registry);
@@ -124,6 +124,9 @@ public class ModelSingleDataFetcher implements DataFetcher<Map<String, Object>> 
             }
             Optional<Map<String, Object>> row = executor.queryForObject(query);
             Map<String, Object> result = row.map(r -> EntityRowNormalizer.normalize(r, model)).orElse(null);
+            if (result != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
+                result = ResponseAssembler.stripHidden(result, analyzed.hiddenDependencyFields());
+            }
             if (result != null) {
                 cm.put(cacheKey, result, model.cacheTtl(), model.cacheTags());
             }
@@ -132,6 +135,9 @@ public class ModelSingleDataFetcher implements DataFetcher<Map<String, Object>> 
 
         Optional<Map<String, Object>> row = executor.queryForObject(query);
         Map<String, Object> normalized = row.map(r -> EntityRowNormalizer.normalize(r, model)).orElse(null);
+        if (normalized != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
+            return ResponseAssembler.stripHidden(normalized, analyzed.hiddenDependencyFields());
+        }
         return normalized;
     }
 

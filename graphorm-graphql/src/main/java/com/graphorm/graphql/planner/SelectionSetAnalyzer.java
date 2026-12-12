@@ -7,6 +7,8 @@ import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.metadata.RelationMetadata;
 import com.graphorm.core.metadata.ViewModelMetadata;
 import com.graphorm.core.query.ProjectedColumn;
+import com.graphorm.graphql.security.FieldAuthorizer;
+import com.graphorm.graphql.security.FieldAuthorizerContext;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.DataFetchingFieldSelectionSet;
 import graphql.schema.SelectedField;
@@ -41,6 +43,17 @@ public final class SelectionSetAnalyzer {
 
     private SelectionSetAnalyzer() {}
 
+    private static List<SelectedField> extractRawFields(DataFetchingFieldSelectionSet selectionSet) {
+        if (selectionSet == null) {
+            return Collections.emptyList();
+        }
+        List<SelectedField> fields = selectionSet.getImmediateFields();
+        if (fields == null || fields.isEmpty()) {
+            fields = selectionSet.getFields();
+        }
+        return fields != null ? fields : Collections.emptyList();
+    }
+
     /**
      * Traverses the GraphQL {@link DataFetchingFieldSelectionSet} and builds a clean field tree,
      * stripping introspection meta-fields.
@@ -54,12 +67,9 @@ public final class SelectionSetAnalyzer {
         }
 
         Map<String, FieldTreeNode> tree = new LinkedHashMap<>();
-        List<SelectedField> fields = selectionSet.getImmediateFields();
-        if (fields == null || fields.isEmpty()) {
-            fields = selectionSet.getFields();
-        }
+        List<SelectedField> fields = extractRawFields(selectionSet);
 
-        if (fields != null) {
+        if (!fields.isEmpty()) {
             for (SelectedField field : fields) {
                 String fieldName = field.getName();
                 if (META_FIELDS.contains(fieldName)) {
@@ -88,7 +98,8 @@ public final class SelectionSetAnalyzer {
             EntityMetadata entity,
             ModelRegistry registry
     ) {
-        return analyze(env != null ? env.getSelectionSet() : null, entity, registry);
+        FieldAuthorizer authorizer = env != null ? FieldAuthorizerContext.resolve(env) : FieldAuthorizerContext.resolve(null);
+        return analyze(env != null ? env.getSelectionSet() : null, entity, registry, authorizer);
     }
 
     /**
@@ -105,26 +116,61 @@ public final class SelectionSetAnalyzer {
             EntityMetadata entity,
             ModelRegistry registry
     ) {
+        return analyze(selectionSet, entity, registry, FieldAuthorizerContext.resolve(null));
+    }
+
+    /**
+     * Analyzes the selection set against the entity metadata, model registry, and active authorizer,
+     * distinguishing unavailable, genuinely empty, and metadata-only selections so that private
+     * or unauthorized fields are never implicitly added to {@code requestedScalarFields}.
+     *
+     * @param selectionSet the selection set from {@link graphql.schema.DataFetchingEnvironment}
+     * @param entity       the target model or view model metadata
+     * @param registry     the model registry (for relation key lookups)
+     * @param authorizer   the active field authorizer used to filter fallback projections
+     * @return analyzed selection set containing projection columns and hidden dependencies
+     */
+    public static AnalyzedSelectionSet analyze(
+            DataFetchingFieldSelectionSet selectionSet,
+            EntityMetadata entity,
+            ModelRegistry registry,
+            FieldAuthorizer authorizer
+    ) {
         if (entity == null) {
             Map<String, FieldTreeNode> tree = extractTree(selectionSet);
             return new AnalyzedSelectionSet(null, tree, Set.of(), Map.of(), Set.of(), List.of());
         }
 
+        boolean selectionUnavailable = (selectionSet == null);
+        List<SelectedField> rawFields = extractRawFields(selectionSet);
+        boolean genuinelyEmpty = !selectionUnavailable && rawFields.isEmpty();
         Map<String, FieldTreeNode> tree = extractTree(selectionSet);
+        boolean metadataOnly = !selectionUnavailable && !rawFields.isEmpty() && tree.isEmpty();
 
         Set<String> requestedScalarFields = new LinkedHashSet<>();
         Map<String, FieldTreeNode> requestedRelations = new LinkedHashMap<>();
         List<ProjectedColumn> projectedColumns = new ArrayList<>();
         Set<String> hiddenDependencyFields = new LinkedHashSet<>();
 
-        // If selection set is empty or unavailable, fall back to all non-relation entity fields
-        if (tree.isEmpty()) {
-            for (FieldMetadata field : entity.fields()) {
-                if (!field.isRelation()) {
-                    requestedScalarFields.add(field.name());
-                    projectedColumns.add(ProjectedColumn.of(field.dbColumnName(), null));
-                }
+        // Unavailable or genuinely empty selection sets fall back ONLY to non-private, authorized fields.
+        if (selectionUnavailable || genuinelyEmpty) {
+            populateSafeFallbackFields(entity, authorizer, requestedScalarFields, projectedColumns);
+            if (projectedColumns.isEmpty()) {
+                addMinimalProjection(entity, hiddenDependencyFields, projectedColumns);
             }
+            return new AnalyzedSelectionSet(
+                    entity,
+                    tree,
+                    requestedScalarFields,
+                    requestedRelations,
+                    hiddenDependencyFields,
+                    projectedColumns
+            );
+        }
+
+        // Metadata-only selection (e.g. __typename): do NOT request all entity fields; project only minimal column(s).
+        if (metadataOnly) {
+            addMinimalProjection(entity, hiddenDependencyFields, projectedColumns);
             return new AnalyzedSelectionSet(
                     entity,
                     tree,
@@ -160,14 +206,10 @@ public final class SelectionSetAnalyzer {
             }
         }
 
-        // If no direct scalar fields were found in the tree (e.g. only relations or aliases that match fields)
+        // If tree was non-empty (e.g. custom/unmapped GraphQL fields) but matched no entity scalars or relations,
+        // project only minimal column(s) instead of requesting all entity fields.
         if (requestedScalarFields.isEmpty() && requestedRelations.isEmpty()) {
-            for (FieldMetadata field : entity.fields()) {
-                if (!field.isRelation()) {
-                    requestedScalarFields.add(field.name());
-                    projectedColumns.add(ProjectedColumn.of(field.dbColumnName(), null));
-                }
-            }
+            addMinimalProjection(entity, hiddenDependencyFields, projectedColumns);
         }
 
         // 2. Hidden Dependency Foreign Key Injection (TASK-11.3)
@@ -264,5 +306,74 @@ public final class SelectionSetAnalyzer {
 
         // Default to primary key
         return entity instanceof ModelMetadata m && !m.primaryKeyFields().isEmpty() ? m.primaryKeyFields().getFirst() : "id";
+    }
+
+    /**
+     * Selects the minimal safe scalar field on an entity for queries that request no scalar fields
+     * (such as metadata-only {@code __typename} queries).
+     */
+    public static Optional<FieldMetadata> selectMinimalField(EntityMetadata entity) {
+        if (entity == null) {
+            return Optional.empty();
+        }
+        if (entity instanceof ModelMetadata model && !model.primaryKeyFields().isEmpty()) {
+            for (String pk : model.primaryKeyFields()) {
+                FieldMetadata pkField = model.findField(pk).orElse(null);
+                if (pkField != null && !pkField.isRelation() && !pkField.isPrivate() && !pkField.hasAuthRoles()) {
+                    return Optional.of(pkField);
+                }
+            }
+        }
+        for (FieldMetadata field : entity.fields()) {
+            if (!field.isRelation() && !field.isPrivate() && !field.hasAuthRoles()) {
+                return Optional.of(field);
+            }
+        }
+        if (entity instanceof ModelMetadata model && !model.primaryKeyFields().isEmpty()) {
+            FieldMetadata pkField = model.findField(model.primaryKeyFields().getFirst()).orElse(null);
+            if (pkField != null && !pkField.isRelation()) {
+                return Optional.of(pkField);
+            }
+        }
+        return entity.fields().stream()
+                .filter(f -> !f.isRelation())
+                .findFirst();
+    }
+
+    private static void populateSafeFallbackFields(
+            EntityMetadata entity,
+            FieldAuthorizer authorizer,
+            Set<String> requestedScalarFields,
+            List<ProjectedColumn> projectedColumns
+    ) {
+        FieldAuthorizer auth = authorizer != null ? authorizer : FieldAuthorizer.DENY_ALL;
+        for (FieldMetadata field : entity.fields()) {
+            if (field.isRelation() || field.isPrivate()) {
+                continue;
+            }
+            if (field.hasAuthRoles() && !auth.isAuthorized(field.authRoles())) {
+                continue;
+            }
+            if (requestedScalarFields.add(field.name())) {
+                String colAlias = !field.name().equals(field.dbColumnName()) ? field.name() : null;
+                projectedColumns.add(ProjectedColumn.of(field.dbColumnName(), colAlias));
+            }
+        }
+    }
+
+    private static void addMinimalProjection(
+            EntityMetadata entity,
+            Set<String> hiddenDependencyFields,
+            List<ProjectedColumn> projectedColumns
+    ) {
+        selectMinimalField(entity).ifPresent(field -> {
+            String dbCol = field.dbColumnName();
+            String colAlias = !field.name().equals(dbCol) ? field.name() : null;
+            projectedColumns.add(ProjectedColumn.hidden(dbCol, colAlias));
+            hiddenDependencyFields.add(field.name());
+            if (!field.name().equalsIgnoreCase(dbCol)) {
+                hiddenDependencyFields.add(dbCol);
+            }
+        });
     }
 }
