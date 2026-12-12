@@ -89,6 +89,32 @@ public record UpsertQuery(
     }
 
     /**
+     * Typed reference to a conflicting/excluded incoming row column for UPSERT
+     * {@code DO UPDATE SET col = EXCLUDED.target_col} clauses, ensuring dialect-quoted
+     * rendering instead of raw SQL string interpolation.
+     *
+     * @param column the incoming row column name
+     */
+    public record ExcludedColumn(String column) implements java.io.Serializable {
+        public ExcludedColumn {
+            Objects.requireNonNull(column, "Excluded column name must not be null");
+            if (column.isBlank()) {
+                throw new IllegalArgumentException("Excluded column name must not be blank");
+            }
+        }
+    }
+
+    /**
+     * Creates a typed reference to the incoming conflict row's column value ({@code EXCLUDED.<column>}).
+     *
+     * @param column the column name on the incoming row
+     * @return typed ExcludedColumn reference
+     */
+    public static ExcludedColumn excludedColumn(String column) {
+        return new ExcludedColumn(column);
+    }
+
+    /**
      * Fluent builder for {@link UpsertQuery}.
      */
     public static final class Builder {
@@ -150,6 +176,14 @@ public record UpsertQuery(
             this.conflictAction = ConflictAction.DO_UPDATE;
             this.updateValues.put(column, value);
             return this;
+        }
+
+        public Builder doUpdateSetExcluded(String column) {
+            return doUpdateSet(column, excludedColumn(column));
+        }
+
+        public Builder doUpdateSetExcluded(String column, String excludedColumn) {
+            return doUpdateSet(column, excludedColumn(excludedColumn));
         }
 
         public Builder doUpdate(Map<String, Object> updateValues) {

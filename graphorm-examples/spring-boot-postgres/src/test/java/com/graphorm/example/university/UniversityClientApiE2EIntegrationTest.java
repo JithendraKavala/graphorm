@@ -3,8 +3,10 @@ package com.graphorm.example.university;
 import com.graphorm.core.cache.GraphOrmCacheManager;
 import com.graphorm.core.exception.OptimisticLockException;
 import com.graphorm.core.exception.ReadOnlyViewException;
+import com.graphorm.core.query.DeleteQuery;
+import com.graphorm.core.query.InsertQuery;
+import com.graphorm.core.query.WherePredicate;
 import com.graphorm.example.university.generated.client.GraphOrmClient;
-import com.graphorm.example.university.generated.input.GradeScaleCreateInput;
 import com.graphorm.example.university.generated.input.StudentCreateInput;
 import com.graphorm.example.university.generated.input.StudentUpdateInput;
 import com.graphorm.example.university.generated.model.AuditLog;
@@ -13,6 +15,7 @@ import com.graphorm.example.university.generated.model.DepartmentStats;
 import com.graphorm.example.university.generated.model.GradeScale;
 import com.graphorm.example.university.generated.model.Student;
 import com.graphorm.example.university.generated.model.StudentDashboard;
+import com.graphorm.generator.client.ReadOnlyModelAccessor;
 import com.graphorm.jdbc.builder.UpdateBuilder;
 import com.graphorm.jdbc.dialect.SqlDialect;
 import com.graphorm.jdbc.executor.JdbcExecutor;
@@ -293,19 +296,28 @@ class UniversityClientApiE2EIntegrationTest {
         List<GradeScale> scales = db.gradeScale().findMany();
         assertThat(scales).hasSize(5);
 
-        GradeScaleCreateInput attemptCreate = GradeScaleCreateInput.builder()
-                .letter("A+")
-                .minScore(98.0)
-                .gpaPoint(4.0)
-                .build();
+        assertThat(db.gradeScale()).isInstanceOf(ReadOnlyModelAccessor.class);
+        assertThat(db.gradeScale().getClass().getMethods())
+                .extracting(java.lang.reflect.Method::getName)
+                .doesNotContain("create", "update", "delete");
 
-        assertThatThrownBy(() -> db.gradeScale().create(attemptCreate))
+        assertThatThrownBy(() -> executor.executeInsert(
+                InsertQuery.into("grade_scales")
+                        .value("letter", "A+")
+                        .value("min_score", 98.0)
+                        .value("gpa_point", 4.0)
+                        .build()
+        ))
                 .isInstanceOf(ReadOnlyViewException.class)
-                .hasMessageContaining("Cannot perform INSERT on read-only view 'GradeScale'");
+                .hasMessageContaining("Cannot perform INSERT on read-only");
 
-        assertThatThrownBy(() -> db.gradeScale().delete(1))
+        assertThatThrownBy(() -> executor.executeDelete(
+                DeleteQuery.from("grade_scales")
+                        .where(WherePredicate.eq("id", 1))
+                        .build()
+        ))
                 .isInstanceOf(ReadOnlyViewException.class)
-                .hasMessageContaining("Cannot perform DELETE on read-only view 'GradeScale'");
+                .hasMessageContaining("Cannot perform DELETE on read-only");
     }
 
     @Test

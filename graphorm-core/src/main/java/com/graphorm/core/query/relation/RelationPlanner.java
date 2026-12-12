@@ -188,20 +188,36 @@ public class RelationPlanner {
 
         if (selectedFields != null && !selectedFields.isEmpty()) {
             boolean targetJoinProjected = false;
+            Set<String> projectedFields = new LinkedHashSet<>();
+            Set<String> requiredNestedJoinFields = new LinkedHashSet<>();
+
             for (String fieldName : selectedFields) {
                 if (targetModel.hasField(fieldName)) {
                     FieldMetadata field = targetModel.getField(fieldName);
                     if (!field.isRelation()) {
-                        queryBuilder.column(field.dbColumnName(), field.name());
+                        if (projectedFields.add(field.name())) {
+                            queryBuilder.column(field.dbColumnName(), field.name());
+                        }
                         if (field.name().equals(targetField.name()) || field.dbColumnName().equals(targetJoinColumn)) {
                             targetJoinProjected = true;
                         }
+                        continue;
                     }
                 }
+                collectNestedJoinField(targetModel, fieldName, requiredNestedJoinFields);
             }
             // Auto-inject hidden target join column if not explicitly requested
-            if (!targetJoinProjected) {
+            if (!targetJoinProjected && projectedFields.add(targetField.name())) {
                 queryBuilder.hiddenColumn(targetJoinColumn, targetField.name());
+            }
+            // Auto-inject hidden foreign key columns needed for 2+ hop nested relations
+            for (String nestedJoinFieldName : requiredNestedJoinFields) {
+                if (!projectedFields.contains(nestedJoinFieldName) && targetModel.hasField(nestedJoinFieldName)) {
+                    FieldMetadata nestedJoinField = targetModel.getField(nestedJoinFieldName);
+                    if (!nestedJoinField.isRelation() && projectedFields.add(nestedJoinField.name())) {
+                        queryBuilder.hiddenColumn(nestedJoinField.dbColumnName(), nestedJoinField.name());
+                    }
+                }
             }
         } else {
             for (FieldMetadata field : targetModel.fields()) {
@@ -282,6 +298,19 @@ public class RelationPlanner {
         }
 
         return List.copyOf(plans);
+    }
+
+    private void collectNestedJoinField(
+            ModelMetadata targetModel,
+            String fieldName,
+            Set<String> requiredNestedJoinFields
+    ) {
+        targetModel.findRelation(fieldName).ifPresent(nestedRel ->
+                modelRegistry.findModel(nestedRel.targetModel()).ifPresent(nestedTarget -> {
+                    ResolvedJoinFields nestedJoin = resolveJoinFields(targetModel, nestedRel, nestedTarget);
+                    requiredNestedJoinFields.add(nestedJoin.sourceJoinField());
+                })
+        );
     }
 
     private ResolvedJoinFields resolveJoinFields(

@@ -188,6 +188,81 @@ class SelectionSetAnalyzerTest {
         assertThat(analyzedEmpty.projectedColumns()).hasSize(4);
     }
 
+    @Test
+    @DisplayName("Preserves multiple aliased scalar fields and aliased relations without dropping entries")
+    void shouldPreserveMultipleAliasedSelections() {
+        StubSelectionSet dept1Children = new StubSelectionSet(List.of(new StubSelectedField("id", null, null)));
+        StubSelectionSet dept2Children = new StubSelectionSet(List.of(new StubSelectedField("name", null, null)));
+        StubSelectionSet rootSelectionSet = new StubSelectionSet(List.of(
+                new StubSelectedField("name", "fullName", null),
+                new StubSelectedField("name", "displayName", null),
+                new StubSelectedField("department", "deptA", dept1Children),
+                new StubSelectedField("department", "deptB", dept2Children)
+        ));
+
+        AnalyzedSelectionSet analyzed = SelectionSetAnalyzer.analyze(rootSelectionSet, studentModel, modelRegistry);
+
+        assertThat(analyzed.fieldTree()).containsKeys("fullName", "displayName", "deptA", "deptB");
+        assertThat(analyzed.requestedScalarFields()).containsExactly("name");
+        assertThat(analyzed.projectedColumns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactlyInAnyOrder("name", "department_id");
+        assertThat(analyzed.isRelationRequested("department")).isTrue();
+        assertThat(analyzed.relation("department").children()).containsKeys("id", "name");
+    }
+
+    @Test
+    @DisplayName("Metadata-only selection (__typename) does not select all fields or include private/auth fields")
+    void shouldNotSelectAllOrPrivateAuthFieldsOnMetadataOnlySelection() {
+        ModelMetadata secureUser = ModelMetadata.builder("User")
+                .tableName("users")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("username", String.class).build())
+                .addField(FieldMetadata.builder("ssn", String.class).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("passwordHash", String.class).isPrivate(true).build())
+                .addPrimaryKeyField("id")
+                .build();
+        ModelRegistry reg = ModelRegistry.builder().addModel(secureUser).build();
+
+        StubSelectionSet metadataOnlySet = new StubSelectionSet(List.of(
+                new StubSelectedField("__typename", null, null)
+        ));
+
+        AnalyzedSelectionSet analyzed = SelectionSetAnalyzer.analyze(metadataOnlySet, secureUser, reg);
+
+        assertThat(analyzed.requestedScalarFields()).isEmpty();
+        assertThat(analyzed.requestedRelations()).isEmpty();
+        assertThat(analyzed.projectedColumns()).hasSize(1);
+        assertThat(analyzed.projectedColumns().get(0).expression()).isEqualTo("id");
+        assertThat(analyzed.projectedColumns().get(0).isHiddenDependency()).isTrue();
+    }
+
+    @Test
+    @DisplayName("Unavailable or genuinely empty selection excludes @private and unauthorized @auth fields")
+    void shouldExcludePrivateAndUnauthorizedFieldsOnFallback() {
+        ModelMetadata secureUser = ModelMetadata.builder("User")
+                .tableName("users")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("username", String.class).build())
+                .addField(FieldMetadata.builder("ssn", String.class).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("passwordHash", String.class).isPrivate(true).build())
+                .addPrimaryKeyField("id")
+                .build();
+        ModelRegistry reg = ModelRegistry.builder().addModel(secureUser).build();
+
+        AnalyzedSelectionSet unavailable = SelectionSetAnalyzer.analyze((DataFetchingFieldSelectionSet) null, secureUser, reg, roles -> false);
+        assertThat(unavailable.requestedScalarFields()).containsExactlyInAnyOrder("id", "username");
+        assertThat(unavailable.requestedScalarFields()).doesNotContain("ssn", "passwordHash");
+
+        AnalyzedSelectionSet genuinelyEmpty = SelectionSetAnalyzer.analyze(new StubSelectionSet(List.of()), secureUser, reg, roles -> false);
+        assertThat(genuinelyEmpty.requestedScalarFields()).containsExactlyInAnyOrder("id", "username");
+        assertThat(genuinelyEmpty.requestedScalarFields()).doesNotContain("ssn", "passwordHash");
+
+        AnalyzedSelectionSet authorizedAdmin = SelectionSetAnalyzer.analyze((DataFetchingFieldSelectionSet) null, secureUser, reg, roles -> roles.contains("ADMIN"));
+        assertThat(authorizedAdmin.requestedScalarFields()).containsExactlyInAnyOrder("id", "username", "ssn");
+        assertThat(authorizedAdmin.requestedScalarFields()).doesNotContain("passwordHash");
+    }
+
     // --- Helper Stubs for DataFetchingFieldSelectionSet ---
 
     private record StubSelectedField(

@@ -14,6 +14,8 @@ import com.graphorm.core.query.SelectQuery;
 import com.graphorm.core.query.SourceTable;
 import com.graphorm.core.query.UpdateQuery;
 import com.graphorm.core.query.WherePredicate;
+import com.graphorm.graphql.planner.AnalyzedSelectionSet;
+import com.graphorm.graphql.planner.SelectionSetAnalyzer;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
 import com.graphorm.graphql.security.InjectedValueResolver;
@@ -93,6 +95,11 @@ public class ModelUpdateDataFetcher implements DataFetcher<Map<String, Object>> 
             }
         }
 
+        if (env.getSelectionSet() != null) {
+            AnalyzedSelectionSet analyzed = SelectionSetAnalyzer.analyze(env, model, registry);
+            SecurityPlannerInterceptor.verifySelectionAccess(model, analyzed, registry, authorizer);
+        }
+
         String pkField = model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().getFirst();
         FieldMetadata pkFieldMeta = model.findField(pkField).orElse(null);
         String pkColumn = pkFieldMeta != null ? pkFieldMeta.dbColumnName() : pkField;
@@ -121,7 +128,7 @@ public class ModelUpdateDataFetcher implements DataFetcher<Map<String, Object>> 
                 continue;
             }
             if (inputMap.containsKey(field.name()) || inputMap.containsKey(field.dbColumnName())) {
-                if (field.hasAuthRoles()) {
+                if (field.isPrivate() || field.hasAuthRoles()) {
                     SecurityPlannerInterceptor.verifyFieldAccess(model, List.of(field.name()), authorizer);
                 }
                 Object raw = inputMap.containsKey(field.name()) ? inputMap.get(field.name()) : inputMap.get(field.dbColumnName());

@@ -378,7 +378,11 @@ public class GraphOrmClient {
         if (registry.findViewModel(name).isPresent()) {
             throw new ReadOnlyViewException(name, operation);
         }
-        return registry.getModel(name);
+        ModelMetadata model = registry.getModel(name);
+        if (model.isReadOnly()) {
+            throw new ReadOnlyViewException(name, operation);
+        }
+        return model;
     }
 
     private SourceTable toSourceTable(EntityMetadata entity) {

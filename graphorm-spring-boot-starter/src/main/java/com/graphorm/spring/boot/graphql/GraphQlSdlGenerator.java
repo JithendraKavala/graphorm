@@ -45,7 +45,7 @@ public final class GraphQlSdlGenerator {
             String modelName = model.name();
             sb.append("type ").append(modelName).append(" {\n");
             for (FieldMetadata field : model.fields()) {
-                if (field.isRelation()) {
+                if (field.isRelation() || field.isPrivate()) {
                     continue;
                 }
                 sb.append("  ").append(field.name()).append(": ")
@@ -54,13 +54,16 @@ public final class GraphQlSdlGenerator {
                 sb.append("\n");
             }
             for (RelationMetadata rel : model.relations()) {
+                FieldMetadata relField = findRelationField(model, rel);
+                if (relField != null && relField.isPrivate()) {
+                    continue;
+                }
                 String targetType = rel.targetModel();
                 if (rel.relationType().isToMany()) {
                     sb.append("  ").append(rel.relationName()).append(": [").append(targetType).append("!]!");
                 } else {
                     sb.append("  ").append(rel.relationName()).append(": ").append(targetType);
                 }
-                FieldMetadata relField = model.findField(rel.relationName()).orElse(null);
                 if (relField != null) {
                     appendAuthDirective(sb, relField);
                 }
@@ -75,7 +78,7 @@ public final class GraphQlSdlGenerator {
                 // Input types
                 sb.append("input ").append(modelName).append("CreateInput {\n");
                 for (FieldMetadata field : model.fields()) {
-                    if (field.isRelation() || field.isGenerated() || field.isInjected()) {
+                    if (field.isRelation() || field.isGenerated() || field.isInjected() || field.isPrivate()) {
                         continue;
                     }
                     sb.append("  ").append(field.name()).append(": ")
@@ -85,7 +88,7 @@ public final class GraphQlSdlGenerator {
 
                 sb.append("input ").append(modelName).append("UpdateInput {\n");
                 for (FieldMetadata field : model.fields()) {
-                    if (field.isRelation() || field.isGenerated() || field.isPrimaryKey() || field.isInjected()) {
+                    if (field.isRelation() || field.isGenerated() || field.isPrimaryKey() || field.isInjected() || field.isPrivate()) {
                         continue;
                     }
                     sb.append("  ").append(field.name()).append(": ")
@@ -140,6 +143,9 @@ public final class GraphQlSdlGenerator {
             String viewName = view.name();
             sb.append("type ").append(viewName).append(" {\n");
             for (FieldMetadata field : view.fields()) {
+                if (field.isPrivate()) {
+                    continue;
+                }
                 sb.append("  ").append(field.name()).append(": ")
                         .append(mapScalarType(field));
                 appendAuthDirective(sb, field);
@@ -208,6 +214,17 @@ public final class GraphQlSdlGenerator {
         }
 
         return sb.toString();
+    }
+
+    private static FieldMetadata findRelationField(ModelMetadata model, RelationMetadata rel) {
+        FieldMetadata direct = model.findField(rel.relationName()).orElse(null);
+        if (direct != null) {
+            return direct;
+        }
+        return model.fields().stream()
+                .filter(f -> f.isRelation() && rel.relationName().equals(f.relationName()))
+                .findFirst()
+                .orElse(null);
     }
 
     private static void appendAuthDirective(StringBuilder sb, FieldMetadata field) {

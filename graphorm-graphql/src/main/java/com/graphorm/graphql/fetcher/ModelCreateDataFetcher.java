@@ -10,6 +10,8 @@ import com.graphorm.core.metadata.ModelMetadata;
 import com.graphorm.core.query.InsertQuery;
 import com.graphorm.core.query.QueryGuards;
 import com.graphorm.core.query.SourceTable;
+import com.graphorm.graphql.planner.AnalyzedSelectionSet;
+import com.graphorm.graphql.planner.SelectionSetAnalyzer;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
 import com.graphorm.graphql.security.InjectedValueResolver;
@@ -77,6 +79,11 @@ public class ModelCreateDataFetcher implements DataFetcher<Map<String, Object>> 
             }
         }
 
+        if (env.getSelectionSet() != null) {
+            AnalyzedSelectionSet analyzed = SelectionSetAnalyzer.analyze(env, model, null);
+            SecurityPlannerInterceptor.verifySelectionAccess(model, analyzed, null, authorizer);
+        }
+
         Map<String, Object> inputMap;
         if (env.containsArgument(inputArgumentName) && env.getArgument(inputArgumentName) instanceof Map<?, ?> m) {
             inputMap = (Map<String, Object>) m;
@@ -90,7 +97,7 @@ public class ModelCreateDataFetcher implements DataFetcher<Map<String, Object>> 
                 continue;
             }
             if (inputMap.containsKey(field.name()) || inputMap.containsKey(field.dbColumnName())) {
-                if (field.hasAuthRoles()) {
+                if (field.isPrivate() || field.hasAuthRoles()) {
                     SecurityPlannerInterceptor.verifyFieldAccess(model, List.of(field.name()), authorizer);
                 }
                 Object raw = inputMap.containsKey(field.name()) ? inputMap.get(field.name()) : inputMap.get(field.dbColumnName());

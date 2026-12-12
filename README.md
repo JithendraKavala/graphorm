@@ -157,8 +157,11 @@ view StudentDashboard {
 ```java
 @Service
 public class StudentService {
-    @Autowired
-    private GraphOrmClient db;
+    private final GraphOrmClient db;
+
+    public StudentService(GraphOrmClient db) {
+        this.db = db;
+    }
 
     public List<Student> getHonorStudents() {
         return db.student().findMany(q -> q

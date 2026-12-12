@@ -80,8 +80,10 @@ public final class CodeGeneratorEngine {
         models.sort(Comparator.comparing(ModelMetadata::name));
         for (ModelMetadata model : models) {
             files.add(ModelRecordGenerator.generate(model, registry, config));
-            files.add(InputDtoGenerator.generateCreateInput(model, registry, config));
-            files.add(InputDtoGenerator.generateUpdateInput(model, registry, config));
+            if (!model.isReadOnly()) {
+                files.add(InputDtoGenerator.generateCreateInput(model, registry, config));
+                files.add(InputDtoGenerator.generateUpdateInput(model, registry, config));
+            }
             files.add(FilterCriteriaGenerator.generate(model, registry, config));
             files.add(MetadataGenerator.generate(model, registry, config));
             files.add(ClientApiGenerator.generateModelClient(model, registry, config));

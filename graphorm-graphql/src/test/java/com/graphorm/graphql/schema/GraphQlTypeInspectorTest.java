@@ -172,4 +172,38 @@ class GraphQlTypeInspectorTest {
         assertThat(binding.get().kind()).isEqualTo(GraphQlOperationKind.MODEL_LIST_QUERY);
         assertThat(binding.get().entity().name()).isEqualTo("Student");
     }
+
+    @Test
+    @DisplayName("inspect: rejects custom-named mutations targeting views or @@readonly models")
+    void testCustomMutationOnReadOnlyTargetRejected() {
+        ModelMetadata readOnlyModel = ModelMetadata.builder("AuditLog")
+                .tableName("audit_logs")
+                .readOnly(true)
+                .addField(FieldMetadata.builder("id", Integer.class).primaryKey(true).build())
+                .build();
+        ModelRegistry roRegistry = ModelRegistry.builder()
+                .addModel(readOnlyModel)
+                .addViewModel(modelRegistry.getViewModel("StudentDashboard"))
+                .build();
+
+        String sdl = """
+                type StudentDashboard { studentId: Int! }
+                type AuditLog { id: ID! }
+                input AuditLogInput { id: ID }
+                type Query { auditLogs: [AuditLog!]! }
+                type Mutation {
+                    modifyStudentDashboard(name: String!): StudentDashboard!
+                    purgeAuditLog(input: AuditLogInput!): Boolean!
+                }
+                """;
+
+        GraphQlTypeInspector inspector = GraphQlTypeInspector.parse(sdl, roRegistry);
+        inspector.inspect();
+
+        assertThat(inspector.findMutationBinding("modifyStudentDashboard")).isEmpty();
+        assertThat(inspector.findMutationBinding("purgeAuditLog")).isEmpty();
+        assertThat(inspector.getRejectedViewMutations())
+                .extracting(GraphQlOperationBinding::fieldName)
+                .containsExactlyInAnyOrder("modifyStudentDashboard", "purgeAuditLog");
+    }
 }

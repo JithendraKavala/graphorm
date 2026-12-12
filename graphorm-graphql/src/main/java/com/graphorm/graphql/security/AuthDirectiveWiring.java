@@ -49,9 +49,7 @@ public class AuthDirectiveWiring implements SchemaDirectiveWiring {
 
         DataFetcher<?> originalFetcher = env.getFieldDataFetcher();
         DataFetcher<?> authFetcher = environment -> {
-            FieldAuthorizer authorizer = defaultAuthorizer != null
-                    ? defaultAuthorizer
-                    : FieldAuthorizerContext.resolve(environment);
+            FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(environment, defaultAuthorizer);
 
             if (!authorizer.isAuthorized(requiredRoles)) {
                 log.warn("Access denied on GraphQL field '{}'. Required roles: {}, user roles: {}",

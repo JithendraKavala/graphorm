@@ -88,7 +88,7 @@ public final class DefaultCursor<T> implements Cursor<T> {
         try {
             return rowMapper.mapRow(resultSet, rowNum++);
         } catch (SQLException e) {
-            closeQuietly();
+            close();
             if (errorTranslator != null) {
                 throw errorTranslator.translate("cursor map row", sql, e);
             }
@@ -104,7 +104,7 @@ public final class DefaultCursor<T> implements Cursor<T> {
                 close();
             }
         } catch (SQLException e) {
-            closeQuietly();
+            close();
             if (errorTranslator != null) {
                 throw errorTranslator.translate("cursor advance", sql, e);
             }

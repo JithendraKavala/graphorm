@@ -68,7 +68,7 @@ export const GraphQlPlayground: React.FC = () => {
 }`,
     },
     {
-      name: 'DoS Defense: Query Depth Limit (> 5)',
+      name: 'DoS Defense: Query Depth Limit (> 10)',
       desc: 'Triggers MaxQueryDepthInstrumentation blocking cyclic nested relationship queries',
       query: `query TriggerDepthLimitViolation {
   students {
@@ -84,6 +84,24 @@ export const GraphQlPlayground: React.FC = () => {
               }
             }
           }
+        }
+      }
+    }
+  }
+}`,
+    },
+    {
+      name: 'DoS Defense: Query Complexity Limit (> 150)',
+      desc: 'Triggers MaxQueryComplexityInstrumentation blocking excessive relationship query multipliers',
+      query: `query TriggerComplexityLimitViolation {
+  students(first: 50) {
+    id
+    name
+    enrollments(first: 50) {
+      course {
+        title
+        department {
+          name
         }
       }
     }
@@ -114,7 +132,7 @@ export const GraphQlPlayground: React.FC = () => {
   const [duration, setDuration] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [activeResponseTab, setActiveResponseTab] = useState<'json' | 'plan'>('json');
+  const [activeResponseTab, setActiveResponseTab] = useState<'json' | 'plan' | 'explain'>('json');
   const [isConnected, setIsConnected] = useState<boolean>(() => api.isConnected());
   const [isDemoMode, setIsDemoMode] = useState<boolean>(() => !api.isConnected());
 
@@ -122,7 +140,9 @@ export const GraphQlPlayground: React.FC = () => {
     setIsConnected(api.isConnected());
     setIsDemoMode(!api.isConnected());
     const unsub = api.subscribe(() => {
-      setIsConnected(api.isConnected());
+      const connected = api.isConnected();
+      setIsConnected(connected);
+      setIsDemoMode(!connected);
     });
     return () => unsub();
   }, []);
@@ -133,20 +153,44 @@ export const GraphQlPlayground: React.FC = () => {
         response: {
           errors: [
             {
-              message: 'Query depth limit of 5 exceeded. Calculated depth: 6',
+              message: 'Query depth limit of 10 exceeded. Calculated depth: 11',
               locations: [{ line: 2, column: 3 }],
               extensions: {
                 classification: 'ExecutionAborted',
-                maxDepth: 5,
-                actualDepth: 6,
+                maxDepth: 10,
+                actualDepth: 11,
               },
             },
           ],
           data: null,
         },
         plan: `-- Query execution aborted by MaxQueryDepthInstrumentation
--- Max allowed AST depth: 5 | Calculated query depth: 6
+-- Max allowed AST depth: 10 | Calculated query depth: 11
 -- Cyclic nested relationship detected: students -> department -> students -> enrollments -> course -> department -> students
+-- Query execution halted before SQL compilation. 0 database queries dispatched.`,
+      };
+    }
+
+    if (query.includes('TriggerComplexityLimitViolation') || query.includes('MaxQueryComplexityInstrumentation')) {
+      return {
+        response: {
+          errors: [
+            {
+              message: 'Query complexity limit of 150 exceeded. Calculated complexity: 250',
+              locations: [{ line: 2, column: 3 }],
+              extensions: {
+                classification: 'ExecutionAborted',
+                exception: 'com.graphorm.graphql.security.GraphOrmComplexityExceededException',
+                maxComplexity: 150,
+                actualComplexity: 250,
+              },
+            },
+          ],
+          data: null,
+        },
+        plan: `-- Query execution aborted by MaxQueryComplexityInstrumentation
+-- Max allowed AST complexity score: 150 | Calculated query complexity: 250
+-- Multiplier threshold breached: 50 students × 50 enrollments × nested relational joins
 -- Query execution halted before SQL compilation. 0 database queries dispatched.`,
       };
     }
@@ -327,11 +371,16 @@ WHERE "student_id" IN ($1, $2, ...);`,
         setResponseJson(JSON.stringify(sim.response, null, 2));
       }
     } catch (err: any) {
-      // Fallback to simulated response
-      setIsDemoMode(true);
-      const sim = getSimulatedResponseAndPlan(queryText, api.getRole());
-      setDuration(18);
-      setResponseJson(JSON.stringify(sim.response, null, 2));
+      if (api.isConnected()) {
+        setError(err?.message || 'GraphQL execution failed');
+        setResponseJson(null);
+      } else {
+        // Fallback to simulated response when offline
+        setIsDemoMode(true);
+        const sim = getSimulatedResponseAndPlan(queryText, api.getRole());
+        setDuration(18);
+        setResponseJson(JSON.stringify(sim.response, null, 2));
+      }
     } finally {
       setIsRunning(false);
     }
@@ -342,13 +391,16 @@ WHERE "student_id" IN ($1, $2, ...);`,
     const textToCopy =
       activeResponseTab === 'json'
         ? responseJson || ''
-        : getSimulatedResponseAndPlan(queryText, api.getRole()).plan;
+        : activeResponseTab === 'plan'
+        ? getSimulatedResponseAndPlan(queryText, api.getRole()).plan
+        : api.getExplainPlan().planJson;
     navigator.clipboard.writeText(textToCopy);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   const currentPlan = getSimulatedResponseAndPlan(queryText, api.getRole()).plan;
+  const currentExplain = api.getExplainPlan();
 
   return (
     <div className="space-y-4">
@@ -481,6 +533,18 @@ WHERE "student_id" IN ($1, $2, ...);`,
                   <Cpu className="w-3 h-3" />
                   <span>SQL Pushdown Plan</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveResponseTab('explain')}
+                  className={`px-2.5 py-1 text-xs font-mono rounded-md font-semibold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    activeResponseTab === 'explain'
+                      ? 'bg-cobalt-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Info className="w-3 h-3" />
+                  <span>EXPLAIN (ANALYZE, BUFFERS)</span>
+                </button>
               </div>
 
               {duration != null && activeResponseTab === 'json' && (
@@ -490,19 +554,86 @@ WHERE "student_id" IN ($1, $2, ...);`,
                 </div>
               )}
             </div>
-            {(responseJson || activeResponseTab === 'plan') && (
+            {(responseJson || activeResponseTab === 'plan' || activeResponseTab === 'explain') && (
               <button
                 onClick={copyResponse}
                 className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg bg-ink-800 hover:bg-ink-750 text-slate-300 transition-colors cursor-pointer border border-ink-700"
               >
                 {copied ? <Check className="w-3 h-3 text-laurel-400" /> : <Copy className="w-3 h-3" />}
-                <span>{copied ? 'Copied' : activeResponseTab === 'json' ? 'Copy JSON' : 'Copy Plan'}</span>
+                <span>
+                  {copied
+                    ? 'Copied'
+                    : activeResponseTab === 'json'
+                    ? 'Copy JSON'
+                    : activeResponseTab === 'plan'
+                    ? 'Copy Plan'
+                    : 'Copy EXPLAIN'}
+                </span>
               </button>
             )}
           </div>
 
           <div className="p-4 flex-1 bg-ink-950/80 overflow-auto min-h-[380px] max-h-[500px]">
-            {activeResponseTab === 'plan' ? (
+            {activeResponseTab === 'explain' ? (
+              <div className="space-y-4 font-mono text-xs">
+                <div className="p-3 rounded-xl bg-purple-950/30 border border-purple-800/40 text-purple-300 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Database className="w-4 h-4 text-purple-400" />
+                    <span className="font-semibold">PostgreSQL EXPLAIN (ANALYZE, BUFFERS, TIMING, FORMAT JSON)</span>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                    100% Buffer Cache Hit
+                  </span>
+                </div>
+
+                {/* Metrics Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="p-2.5 rounded-lg bg-ink-900 border border-ink-750">
+                    <div className="text-[10px] text-slate-400 uppercase">Node Type</div>
+                    <div className="font-bold text-slate-200 truncate mt-0.5" title={currentExplain.nodeType}>
+                      {currentExplain.nodeType}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-ink-900 border border-ink-750">
+                    <div className="text-[10px] text-slate-400 uppercase">Estimated Cost</div>
+                    <div className="font-bold text-amber-300 mt-0.5">
+                      {currentExplain.startupCost} .. {currentExplain.totalCost}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-ink-900 border border-ink-750">
+                    <div className="text-[10px] text-slate-400 uppercase">Exec Time</div>
+                    <div className="font-bold text-emerald-400 mt-0.5">
+                      {currentExplain.executionTimeMs} ms
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-ink-900 border border-ink-750">
+                    <div className="text-[10px] text-slate-400 uppercase">Shared Hit Blocks</div>
+                    <div className="font-bold text-cobalt-400 mt-0.5">
+                      {currentExplain.sharedHitBlocks} blocks (0 disk read)
+                    </div>
+                  </div>
+                </div>
+
+                {/* Query Fingerprint & Normalization */}
+                <div className="p-3 bg-ink-900 border border-ink-750 rounded-lg space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-400 font-semibold">Normalized Query Fingerprint:</span>
+                    <span className="text-purple-400 text-[10px]">{currentExplain.queryFingerprint}</span>
+                  </div>
+                  <pre className="text-slate-300 text-[11px] overflow-x-auto whitespace-pre-wrap">
+                    {currentExplain.normalizedSql}
+                  </pre>
+                </div>
+
+                {/* Raw Plan JSON */}
+                <div className="p-3 bg-ink-900 border border-ink-750 rounded-lg">
+                  <div className="text-[11px] text-slate-400 font-semibold mb-1">Raw Execution Plan Tree:</div>
+                  <pre className="text-slate-300 text-[11px] overflow-x-auto whitespace-pre-wrap max-h-48">
+                    {currentExplain.planJson}
+                  </pre>
+                </div>
+              </div>
+            ) : activeResponseTab === 'plan' ? (
               <div className="space-y-3 font-mono text-xs">
                 <div className="p-3 rounded-xl bg-cobalt-950/30 border border-cobalt-800/40 text-cobalt-300 flex items-center justify-between">
                   <div className="flex items-center gap-2">

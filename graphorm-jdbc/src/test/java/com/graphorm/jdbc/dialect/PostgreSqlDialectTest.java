@@ -97,12 +97,30 @@ class PostgreSqlDialectTest {
             assertThat(dialect.quoteIdentifier("first name")).isEqualTo("\"first name\"");
             assertThat(dialect.quoteIdentifier("COUNT(e.id)")).isEqualTo("COUNT(e.id)");
             assertThat(dialect.quoteIdentifier("LOWER(email)")).isEqualTo("LOWER(email)");
+            assertThat(dialect.quoteIdentifier("ROUND(AVG(e.grade_points)::numeric, 2)"))
+                    .isEqualTo("ROUND(AVG(e.grade_points)::numeric, 2)");
+            assertThat(dialect.quoteIdentifier("COUNT(DISTINCT s.id)")).isEqualTo("COUNT(DISTINCT s.id)");
+            assertThat(dialect.quoteIdentifier("\"a.b\"")).isEqualTo("\"a.b\"");
 
             assertThatThrownBy(() -> dialect.quoteIdentifier("col; DROP TABLE students; --"))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> dialect.quoteIdentifier("students--"))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> dialect.quoteIdentifier("foo/*comment*/bar"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("COUNT(1) UNION SELECT * FROM users WHERE (1=1)"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("COUNT('injected')"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("COUNT((a)"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("SELECT(1)"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("."))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier(".a"))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> dialect.quoteIdentifier("a."))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }

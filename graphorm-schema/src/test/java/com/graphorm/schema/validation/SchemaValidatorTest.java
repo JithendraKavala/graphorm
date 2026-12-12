@@ -533,4 +533,24 @@ class SchemaValidatorTest {
         assertThat(r3.hasErrors()).isTrue();
         assertThat(r3.getErrors()).anyMatch(d -> d.message().contains("Unknown argument 'wrong' in @injected"));
     }
+
+    @Test
+    @DisplayName("Should reject non-relation list fields (String[], Enum[]) with clear diagnostic")
+    void shouldRejectNonRelationListFields() {
+        String schema = """
+                enum Role {
+                    ADMIN
+                    USER
+                }
+                model Account {
+                    id    Int      @id
+                    tags  String[]
+                    roles Role[]
+                }
+                """;
+        ValidationResult res = SchemaValidator.validate(GraphOrmParserFacade.parse(schema));
+        assertThat(res.hasErrors()).isTrue();
+        assertThat(res.getErrors()).anyMatch(d -> d.message().contains("tags") && d.message().contains("is not supported"));
+        assertThat(res.getErrors()).anyMatch(d -> d.message().contains("roles") && d.message().contains("is not supported"));
+    }
 }

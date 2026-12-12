@@ -150,4 +150,33 @@ class SchemaDifferTest {
         assertThat(enumDiff.enumName()).isEqualTo("Status");
         assertThat(enumDiff.addedValues()).containsExactly("ARCHIVED");
     }
+
+    @Test
+    @DisplayName("Should detect check constraint expression changes even when constraint name is unchanged")
+    void shouldDetectCheckConstraintExpressionChanges() {
+        TableDefinition baseTable = TableDefinition.builder("students")
+                .addColumn(ColumnDefinition.builder("id").type("INTEGER").primaryKey(true).build())
+                .addColumn(ColumnDefinition.builder("gpa").type("DOUBLE PRECISION").build())
+                .primaryKeyColumns(List.of("id"))
+                .addCheckConstraint(new com.graphorm.core.metadata.CheckConstraintMetadata("chk_gpa", "gpa >= 0"))
+                .build();
+
+        TableDefinition targetTable = TableDefinition.builder("students")
+                .addColumn(ColumnDefinition.builder("id").type("INTEGER").primaryKey(true).build())
+                .addColumn(ColumnDefinition.builder("gpa").type("DOUBLE PRECISION").build())
+                .primaryKeyColumns(List.of("id"))
+                .addCheckConstraint(new com.graphorm.core.metadata.CheckConstraintMetadata("chk_gpa", "gpa >= 0 AND gpa <= 4.0"))
+                .build();
+
+        SchemaDiff diff = SchemaDiffer.diff(
+                DatabaseSchema.builder().addTable(baseTable).build(),
+                DatabaseSchema.builder().addTable(targetTable).build()
+        );
+
+        assertThat(diff.alteredTables()).hasSize(1);
+        TableDiff td = diff.alteredTables().getFirst();
+        assertThat(td.droppedCheckConstraintNames()).containsExactly("chk_gpa");
+        assertThat(td.addedCheckConstraints()).hasSize(1);
+        assertThat(td.addedCheckConstraints().getFirst().expression()).isEqualTo("gpa >= 0 AND gpa <= 4.0");
+    }
 }

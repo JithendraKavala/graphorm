@@ -154,7 +154,15 @@ export interface DashboardWidgetConfig {
 export interface ActivityItem {
   id: string;
   timestamp: string;
-  type: 'enrollment' | 'grade' | 'student_created' | 'course_added';
+  type:
+    | 'enrollment'
+    | 'grade'
+    | 'student_created'
+    | 'student_updated'
+    | 'course_added'
+    | 'course_updated'
+    | 'department_created'
+    | 'department_updated';
   title: string;
   description: string;
   badge: string;
@@ -364,3 +372,116 @@ export interface GraphQLResponse<T = unknown> {
   data?: T;
   errors?: GraphQLErrorItem[];
 }
+
+// ==========================================
+// MULTI-DIALECT, MIGRATIONS & ADVANCED ENGINE
+// ==========================================
+
+export type SupportedDialect = 'POSTGRESQL' | 'MYSQL' | 'SQLITE';
+
+export interface DialectComparison {
+  dialect: SupportedDialect;
+  displayName: string;
+  driver: string;
+  quoteChar: string;
+  selectSql: string;
+  upsertSql: string;
+  paginationSql: string;
+  lastInsertIdSql: string;
+}
+
+export interface DialectErrorMapping {
+  rawErrorCode: string | number;
+  rawSqlState?: string;
+  databaseMessage: string;
+  graphormException: string;
+  portableCategory: 'DUPLICATE_KEY' | 'FOREIGN_KEY' | 'CHECK_CONSTRAINT' | 'DATA_INTEGRITY';
+  description: string;
+}
+
+export interface MigrationOperation {
+  id: string;
+  order: number;
+  type: 'CREATE_TABLE' | 'ADD_COLUMN' | 'CREATE_INDEX' | 'DROP_COLUMN';
+  entity: string;
+  sql: string;
+  isDestructive: boolean;
+  destructiveWarning?: string;
+}
+
+export interface MigrationPlan {
+  version: string;
+  checksum: string;
+  advisoryLock: string;
+  operations: MigrationOperation[];
+  hasDestructiveChanges: boolean;
+}
+
+export interface ChunkingSimulation {
+  totalParameters: number;
+  maxChunkSize: number;
+  chunkCount: number;
+  chunks: Array<{
+    chunkIndex: number;
+    parameterCount: number;
+    sqlFragment: string;
+  }>;
+  compiledWhereSql: string;
+}
+
+export interface InjectedFieldSimulation {
+  fieldName: string;
+  injectedFrom: string;
+  clientSuppliedValue: unknown;
+  sanitizedInputValue: unknown;
+  securityContextValue: unknown;
+  persistedValue: unknown;
+  isTampered: boolean;
+}
+
+// ==========================================
+// DEVEX: LINTER, FORMATTER, EXPLAIN & STREAMING
+// ==========================================
+
+export interface LintDiagnostic {
+  ruleId: string;
+  severity: 'ERROR' | 'WARNING' | 'INFO';
+  message: string;
+  line: number;
+  column: number;
+  fixSuggestion?: string;
+}
+
+export interface ExplainPlanResult {
+  nodeType: string;
+  relationName: string;
+  indexName?: string;
+  startupCost: number;
+  totalCost: number;
+  actualTotalTimeMs: number;
+  actualRows: number;
+  sharedHitBlocks: number;
+  planningTimeMs: number;
+  executionTimeMs: number;
+  queryFingerprint: string;
+  normalizedSql: string;
+  planJson: string;
+}
+
+export interface StreamingSimulation {
+  totalRows: number;
+  batchFetchSize: number;
+  totalBatches: number;
+  standardMemoryPeakMb: number;
+  streamingMemoryConstantMb: number;
+  throughputRowsPerSec: number;
+  durationMs: number;
+  batches: Array<{
+    batchIndex: number;
+    rowsInBatch: number;
+    bufferedMemoryMb: number;
+    streamingMemoryMb: number;
+  }>;
+}
+
+

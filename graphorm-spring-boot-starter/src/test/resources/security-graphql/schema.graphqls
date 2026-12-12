@@ -1,0 +1,40 @@
+type Department {
+    id: ID!
+    name: String!
+    students: [Student!]!
+}
+
+type Student {
+    id: ID!
+    name: String!
+    email: String!
+    secretCode: String
+    departmentId: Int!
+    department: Department
+}
+
+type StudentDashboard {
+    studentId: Int!
+    studentName: String!
+    departmentName: String!
+    adminNotes: String
+}
+
+input StudentInput {
+    name: String!
+    email: String!
+    departmentId: Int!
+}
+
+type Query {
+    students(limit: Int, offset: Int): [Student!]!
+    student(id: ID!): Student
+    departments(limit: Int, offset: Int): [Department!]!
+    department(id: ID!): Department
+    studentDashboards(limit: Int, offset: Int): [StudentDashboard!]!
+    studentDashboard(studentId: Int!): StudentDashboard
+}
+
+type Mutation {
+    createStudent(input: StudentInput!): Student!
+}

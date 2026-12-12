@@ -57,15 +57,16 @@ public class ValidateMojo extends AbstractGraphOrmMojo {
         }
 
         File effectiveSchemaFile = schemaFile;
-        if (!effectiveSchemaFile.exists() && project != null && project.getBasedir() != null) {
+        if ((effectiveSchemaFile == null || !effectiveSchemaFile.exists()) && project != null && project.getBasedir() != null) {
             File rootFallback = new File(project.getBasedir(), "schema.graphorm");
             if (rootFallback.exists()) {
                 effectiveSchemaFile = rootFallback;
             }
         }
 
-        if (!effectiveSchemaFile.exists()) {
-            getLog().warn("GraphORM schema file not found at '" + schemaFile.getPath() + "'. Skipping schema validation.");
+        if (effectiveSchemaFile == null || !effectiveSchemaFile.exists()) {
+            String pathDesc = schemaFile != null ? schemaFile.getPath() : "<null>";
+            getLog().warn("GraphORM schema file not found at '" + pathDesc + "'. Skipping schema validation.");
             return;
         }
 

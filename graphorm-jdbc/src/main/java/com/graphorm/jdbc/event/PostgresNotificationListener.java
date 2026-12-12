@@ -3,6 +3,7 @@ package com.graphorm.jdbc.event;
 import com.graphorm.core.event.EntityEvent;
 import com.graphorm.core.event.EntityEventBroker;
 import com.graphorm.core.event.EntityEventCodec;
+import com.graphorm.jdbc.dialect.PostgreSqlDialect;
 import org.postgresql.PGConnection;
 import org.postgresql.PGNotification;
 import org.slf4j.Logger;
@@ -26,13 +27,20 @@ public class PostgresNotificationListener implements AutoCloseable {
 
     private final DataSource dataSource;
     private final String channelName;
+    private final String quotedChannelName;
     private final EntityEventBroker eventBroker;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private Thread listenerThread;
 
     public PostgresNotificationListener(DataSource dataSource, String channelName, EntityEventBroker eventBroker) {
         this.dataSource = Objects.requireNonNull(dataSource, "DataSource must not be null");
-        this.channelName = (channelName != null && !channelName.isBlank()) ? channelName.trim() : "graphorm_events";
+        String resolvedChannel = (channelName != null && !channelName.isBlank()) ? channelName.trim() : "graphorm_events";
+        if (resolvedChannel.contains("(") || resolvedChannel.contains(")")
+                || resolvedChannel.contains(".") || "*".equals(resolvedChannel)) {
+            throw new IllegalArgumentException("Invalid LISTEN channel name: " + channelName);
+        }
+        this.channelName = resolvedChannel;
+        this.quotedChannelName = new PostgreSqlDialect().quoteIdentifier(resolvedChannel);
         this.eventBroker = Objects.requireNonNull(eventBroker, "EntityEventBroker must not be null");
     }
 
@@ -107,7 +115,7 @@ public class PostgresNotificationListener implements AutoCloseable {
                 }
 
                 stmt = conn.createStatement();
-                stmt.execute("LISTEN " + channelName);
+                stmt.execute("LISTEN " + quotedChannelName);
                 log.debug("Executing LISTEN on channel '{}'", channelName);
 
                 while (running.get() && !Thread.currentThread().isInterrupted()) {

@@ -100,7 +100,7 @@ public class GenerateMojo extends AbstractGraphOrmMojo {
         }
 
         File effectiveSchemaFile = schemaFile;
-        if (!effectiveSchemaFile.exists()) {
+        if (effectiveSchemaFile == null || !effectiveSchemaFile.exists()) {
             // Check fallback: ${project.basedir}/schema.graphorm
             if (project != null && project.getBasedir() != null) {
                 File rootFallback = new File(project.getBasedir(), "schema.graphorm");
@@ -110,8 +110,9 @@ public class GenerateMojo extends AbstractGraphOrmMojo {
             }
         }
 
-        if (!effectiveSchemaFile.exists()) {
-            getLog().info("GraphORM schema file not found at '" + schemaFile.getPath() + "'. Skipping code generation.");
+        if (effectiveSchemaFile == null || !effectiveSchemaFile.exists()) {
+            String pathDesc = schemaFile != null ? schemaFile.getPath() : "<null>";
+            getLog().info("GraphORM schema file not found at '" + pathDesc + "'. Skipping code generation.");
             return;
         }
 

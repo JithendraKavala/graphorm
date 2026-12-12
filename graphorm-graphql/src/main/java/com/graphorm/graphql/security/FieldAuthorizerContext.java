@@ -23,6 +23,18 @@ public final class FieldAuthorizerContext {
      * @return the resolved FieldAuthorizer
      */
     public static FieldAuthorizer resolve(DataFetchingEnvironment env) {
+        return resolve(env, null);
+    }
+
+    /**
+     * Resolves the active authorizer, inspecting the {@link DataFetchingEnvironment}'s GraphQLContext first,
+     * falling back to the current thread-local authorizer, an explicit fallback authorizer, or the global default authorizer.
+     *
+     * @param env      DataFetchingEnvironment
+     * @param fallback optional engine-configured fallback authorizer
+     * @return the resolved FieldAuthorizer
+     */
+    public static FieldAuthorizer resolve(DataFetchingEnvironment env, FieldAuthorizer fallback) {
         if (env != null && env.getGraphQlContext() != null) {
             FieldAuthorizer authorizer = env.getGraphQlContext().get(FieldAuthorizer.class);
             if (authorizer != null) {
@@ -30,7 +42,10 @@ public final class FieldAuthorizerContext {
             }
         }
         FieldAuthorizer threadAuthorizer = HOLDER.get();
-        return threadAuthorizer != null ? threadAuthorizer : defaultAuthorizer;
+        if (threadAuthorizer != null) {
+            return threadAuthorizer;
+        }
+        return fallback != null ? fallback : defaultAuthorizer;
     }
 
     /**

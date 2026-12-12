@@ -80,8 +80,9 @@ model Student {
 ```
 
 ### 5.2 Field-Level Authorization Interceptor
-- Before generating the query plan, the `SecurityPlannerInterceptor` inspects the authenticated user's principal and authorities from Spring Security (`SecurityContextHolder`).
-- If an unprivileged user attempts to select `@auth` protected fields, the query planner throws an `AccessDeniedException` or optionally masks the field with `null`.
+- Before generating the query plan, `SecurityPlannerInterceptor` and `ArgumentBinder` verify authorization on selected scalar fields, nested `BatchRelationDataLoader` selections, subscription payloads (`ModelSubscriptionDataFetcher`), and fields referenced in `where` / `orderBy` arguments.
+- `FieldAuthorizer` defaults safely to `DENY_ALL` when no custom/Spring Security authorizer is bound; schema `@private` fields are always rejected at query/filter/order levels and omitted from generated GraphQL SDL (`GraphQlSdlGenerator`).
+- If an unprivileged user attempts to select or filter on `@auth` protected or `@private` fields, the query planner throws an `AccessDeniedException`.
 
 ---
 
