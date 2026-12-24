@@ -15,11 +15,13 @@ import com.graphorm.core.query.ProjectedColumn;
 import com.graphorm.core.query.SelectQuery;
 import com.graphorm.core.query.WherePredicate;
 import com.graphorm.graphql.binding.ArgumentBinder;
+import com.graphorm.graphql.loader.BatchRelationDataLoader;
 import com.graphorm.graphql.pagination.Connection;
 import com.graphorm.graphql.pagination.Edge;
 import com.graphorm.graphql.pagination.PageInfo;
 import com.graphorm.graphql.planner.AnalyzedSelectionSet;
 import com.graphorm.graphql.planner.SelectionSetAnalyzer;
+import com.graphorm.graphql.response.ResponseAssembler;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
 import com.graphorm.graphql.security.SecurityPlannerInterceptor;
@@ -130,30 +132,33 @@ public class ViewConnectionDataFetcher implements DataFetcher<Connection<Map<Str
         List<OrderByClause> effectiveOrderBy = KeysetPredicateGenerator.ensureTieBreaker(orderBy, tieBreaker);
 
         Set<String> selectedFieldNames = new LinkedHashSet<>();
-        if (analyzedNode != null && !analyzedNode.completeProjectedFields().isEmpty()) {
+        if (analyzedNode != null) {
             selectedFieldNames.addAll(analyzedNode.completeProjectedFields());
         } else if (!nodeRequested.isEmpty()) {
             selectedFieldNames.addAll(nodeRequested);
         } else if (env.getSelectionSet() != null) {
-            selectedFieldNames.add(tieBreaker);
+            SelectionSetAnalyzer.selectMinimalField(view)
+                    .map(FieldMetadata::name)
+                    .ifPresent(selectedFieldNames::add);
         } else {
-            for (FieldMetadata field : view.fields()) {
-                if (!field.isRelation() && !field.isPrivate()
-                        && (!field.hasAuthRoles() || authorizer.isAuthorized(field.authRoles()))) {
-                    selectedFieldNames.add(field.name());
-                }
-            }
+            selectedFieldNames.addAll(BatchRelationDataLoader.authorizedNonPrivateFields(view, authorizer));
         }
         for (OrderByClause ob : effectiveOrderBy) {
-            if (view.hasField(ob.column())) {
-                selectedFieldNames.add(ob.column());
+            FieldMetadata obField = view.findField(ob.column()).orElse(null);
+            if (obField != null && !obField.isRelation() && !obField.isPrivate()
+                    && (!obField.hasAuthRoles() || authorizer.isAuthorized(obField.authRoles()))) {
+                selectedFieldNames.add(obField.name());
             }
         }
+
+        Set<String> planFields = selectedFieldNames.isEmpty()
+                ? Set.of(SelectionSetAnalyzer.EMPTY_PROJECTION_ALIAS)
+                : selectedFieldNames;
 
         ViewQueryPlanner.ViewQueryBuilder viewBuilder = ViewQueryPlanner.plan(
                 view,
                 registry,
-                selectedFieldNames.isEmpty() ? null : selectedFieldNames,
+                planFields,
                 dialect
         );
 
@@ -184,11 +189,20 @@ public class ViewConnectionDataFetcher implements DataFetcher<Connection<Map<Str
 
         builder.first(pageSize + 1);
 
-        SelectQuery query = builder.build();
+        SelectQuery query = SelectionSetAnalyzer.withEmptyProjectionMarker(builder.build());
         List<Map<String, Object>> rows = executor.queryForList(query);
 
         boolean hasMore = rows.size() > pageSize;
         List<Map<String, Object>> pageRows = hasMore ? rows.subList(0, pageSize) : rows;
+
+        Set<String> hiddenToStrip = BatchRelationDataLoader.collectHiddenFieldsToStrip(
+                view,
+                authorizer,
+                analyzedNode != null || !nodeRequested.isEmpty(),
+                analyzedNode != null ? analyzedNode.requestedScalarFields() : nodeRequested,
+                analyzedNode != null ? analyzedNode.hiddenDependencyFields() : Set.of(),
+                analyzedNode != null && !analyzedNode.requestedRelations().isEmpty()
+        );
 
         List<Edge<Map<String, Object>>> edges = new ArrayList<>(pageRows.size());
         for (Map<String, Object> row : pageRows) {
@@ -202,6 +216,9 @@ public class ViewConnectionDataFetcher implements DataFetcher<Connection<Map<Str
                 cursorValues.add(val);
             }
             String cursor = CursorCodec.encode(cursorValues);
+            if (!hiddenToStrip.isEmpty()) {
+                normalized = ResponseAssembler.stripHidden(normalized, hiddenToStrip);
+            }
             edges.add(new Edge<>(normalized, cursor));
         }
 

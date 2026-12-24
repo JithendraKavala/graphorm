@@ -16,11 +16,13 @@ import com.graphorm.core.query.QueryGuards;
 import com.graphorm.core.query.SelectQuery;
 import com.graphorm.core.query.WherePredicate;
 import com.graphorm.graphql.binding.ArgumentBinder;
+import com.graphorm.graphql.loader.BatchRelationDataLoader;
 import com.graphorm.graphql.pagination.Connection;
 import com.graphorm.graphql.pagination.Edge;
 import com.graphorm.graphql.pagination.PageInfo;
 import com.graphorm.graphql.planner.AnalyzedSelectionSet;
 import com.graphorm.graphql.planner.SelectionSetAnalyzer;
+import com.graphorm.graphql.response.ResponseAssembler;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
 import com.graphorm.graphql.security.SecurityPlannerInterceptor;
@@ -131,29 +133,38 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         }
 
         List<OrderByClause> orderBy = argumentBinder.bindOrderBy(env, model);
-        String tieBreaker = model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().get(0);
+        String tieBreaker = SelectionSetAnalyzer.selectMinimalField(model)
+                .map(FieldMetadata::name)
+                .orElse(model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().get(0));
         List<OrderByClause> effectiveOrderBy = KeysetPredicateGenerator.ensureTieBreaker(orderBy, tieBreaker);
         builder.orderBy(effectiveOrderBy);
 
-        if (analyzedNode != null && !analyzedNode.projectedColumns().isEmpty()) {
+        if (analyzedNode != null) {
             List<ProjectedColumn> columns = new ArrayList<>(analyzedNode.projectedColumns());
-            appendOrderByColumns(columns, effectiveOrderBy);
-            builder.columns(columns);
+            appendOrderByColumns(columns, effectiveOrderBy, authorizer);
+            builder.columns(columns.isEmpty() ? List.of(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER) : columns);
         } else if (env.getSelectionSet() != null) {
             List<ProjectedColumn> columns = new ArrayList<>();
             for (String fieldName : nodeRequested) {
                 if (model.hasField(fieldName)) {
                     FieldMetadata field = model.getField(fieldName);
-                    if (!field.isRelation()) {
+                    if (!field.isRelation() && !field.isPrivate()
+                            && (!field.hasAuthRoles() || authorizer.isAuthorized(field.authRoles()))) {
                         String alias = !field.name().equals(field.dbColumnName()) ? field.name() : null;
                         columns.add(ProjectedColumn.of(field.dbColumnName(), alias));
                     }
                 }
             }
-            appendOrderByColumns(columns, effectiveOrderBy);
-            if (!columns.isEmpty()) {
-                builder.columns(columns);
+            appendOrderByColumns(columns, effectiveOrderBy, authorizer);
+            builder.columns(columns.isEmpty() ? List.of(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER) : columns);
+        } else {
+            List<ProjectedColumn> columns = new ArrayList<>();
+            for (String allowedField : BatchRelationDataLoader.authorizedNonPrivateFields(model, authorizer)) {
+                FieldMetadata field = model.getField(allowedField);
+                String alias = !field.name().equals(field.dbColumnName()) ? field.name() : null;
+                columns.add(ProjectedColumn.of(field.dbColumnName(), alias));
             }
+            builder.columns(columns.isEmpty() ? List.of(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER) : columns);
         }
 
         String after = argumentBinder.bindAfter(env);
@@ -180,6 +191,15 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         boolean hasMore = rows.size() > pageSize;
         List<Map<String, Object>> pageRows = hasMore ? rows.subList(0, pageSize) : rows;
 
+        Set<String> hiddenToStrip = BatchRelationDataLoader.collectHiddenFieldsToStrip(
+                model,
+                authorizer,
+                analyzedNode != null || !nodeRequested.isEmpty(),
+                analyzedNode != null ? analyzedNode.requestedScalarFields() : nodeRequested,
+                analyzedNode != null ? analyzedNode.hiddenDependencyFields() : Set.of(),
+                analyzedNode != null && !analyzedNode.requestedRelations().isEmpty()
+        );
+
         List<Edge<Map<String, Object>>> edges = new ArrayList<>(pageRows.size());
         for (Map<String, Object> row : pageRows) {
             Map<String, Object> normalized = EntityRowNormalizer.normalize(row, model);
@@ -192,6 +212,9 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
                 cursorValues.add(val);
             }
             String cursor = CursorCodec.encode(cursorValues);
+            if (!hiddenToStrip.isEmpty()) {
+                normalized = ResponseAssembler.stripHidden(normalized, hiddenToStrip);
+            }
             edges.add(new Edge<>(normalized, cursor));
         }
 
@@ -222,7 +245,11 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         return new Connection<>(edges, pageInfo, totalCount);
     }
 
-    private void appendOrderByColumns(List<ProjectedColumn> columns, List<OrderByClause> effectiveOrderBy) {
+    private void appendOrderByColumns(
+            List<ProjectedColumn> columns,
+            List<OrderByClause> effectiveOrderBy,
+            FieldAuthorizer authorizer
+    ) {
         Set<String> projectedExprs = new HashSet<>();
         for (ProjectedColumn pc : columns) {
             projectedExprs.add(pc.expression());
@@ -232,9 +259,13 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         }
         for (OrderByClause ob : effectiveOrderBy) {
             FieldMetadata obField = model.findField(ob.column()).orElse(null);
-            String obDbCol = obField != null ? obField.dbColumnName() : ob.column();
+            if (obField == null || obField.isPrivate()
+                    || (obField.hasAuthRoles() && (authorizer == null || !authorizer.isAuthorized(obField.authRoles())))) {
+                continue;
+            }
+            String obDbCol = obField.dbColumnName();
             if (!projectedExprs.contains(obDbCol) && !projectedExprs.contains(ob.column())) {
-                String obAlias = obField != null && !obField.name().equals(obDbCol) ? obField.name() : null;
+                String obAlias = !obField.name().equals(obDbCol) ? obField.name() : null;
                 columns.add(ProjectedColumn.hidden(obDbCol, obAlias));
                 projectedExprs.add(obDbCol);
             }

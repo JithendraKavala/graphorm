@@ -13,7 +13,6 @@ import com.graphorm.graphql.loader.BatchRelationDataLoader;
 import com.graphorm.graphql.loader.GraphOrmDataLoaderRegistryFactory;
 import com.graphorm.graphql.planner.AnalyzedSelectionSet;
 import com.graphorm.graphql.planner.SelectionSetAnalyzer;
-import com.graphorm.graphql.response.ResponseAssembler;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
 import com.graphorm.graphql.security.SecurityPlannerInterceptor;
@@ -114,17 +113,28 @@ public class ModelRelationDataFetcher implements DataFetcher<Object> {
         }
 
         log.debug("DataLoader '{}' not found in execution context; executing synchronously", loaderKey);
-        java.util.Collection<String> projectedFields = (analyzed != null && !analyzed.completeProjectedFields().isEmpty())
-                ? analyzed.completeProjectedFields()
-                : null;
+        java.util.Collection<String> projectedFields;
+        if (analyzed != null) {
+            projectedFields = analyzed.completeProjectedFields();
+        } else if (targetEntity != null) {
+            projectedFields = BatchRelationDataLoader.authorizedNonPrivateFields(targetEntity, authorizer);
+        } else {
+            projectedFields = null;
+        }
         Map<Object, Object> results = batchRelationLoader.loadByKeys(entity, relation, List.of(effectiveKey), projectedFields);
         Object value = results.get(effectiveKey);
-        if (value != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-            if (value instanceof Map<?, ?> mapVal) {
-                value = ResponseAssembler.stripHidden((Map<String, Object>) mapVal, analyzed.hiddenDependencyFields());
-            } else if (value instanceof List<?> listVal) {
-                value = ResponseAssembler.stripHiddenList((List<Map<String, Object>>) listVal, analyzed.hiddenDependencyFields());
-            }
+        if (value != null && targetEntity != null) {
+            java.util.Set<String> hiddenToStrip = BatchRelationDataLoader.collectHiddenFieldsToStrip(
+                    targetEntity,
+                    authorizer,
+                    analyzed != null && env.getSelectionSet() != null,
+                    analyzed != null ? analyzed.requestedScalarFields() : java.util.Set.of(),
+                    analyzed != null ? analyzed.hiddenDependencyFields() : java.util.Set.of(),
+                    analyzed != null && !analyzed.requestedRelations().isEmpty()
+            );
+            value = BatchRelationDataLoader.sanitizeRelationValue(value, hiddenToStrip);
+        } else if (value != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
+            value = BatchRelationDataLoader.sanitizeRelationValue(value, analyzed.hiddenDependencyFields());
         }
         return CompletableFuture.completedFuture(value);
     }

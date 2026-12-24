@@ -249,8 +249,8 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
     }
 
     private List<ProjectedColumn> resolveProjectedColumns(AnalyzedSelectionSet analyzed, FieldAuthorizer authorizer) {
-        if (analyzed != null && !analyzed.projectedColumns().isEmpty()) {
-            return analyzed.projectedColumns();
+        if (analyzed != null) {
+            return SelectionSetAnalyzer.effectiveProjectedColumns(analyzed);
         }
         List<ProjectedColumn> cols = new ArrayList<>();
         for (FieldMetadata field : model.fields()) {
@@ -262,7 +262,7 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
             }
             cols.add(ProjectedColumn.of(field.dbColumnName(), null));
         }
-        return cols;
+        return cols.isEmpty() ? List.of(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER) : cols;
     }
 
     private Map<String, Object> filterAuthorizedPayload(
@@ -274,14 +274,16 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
             return null;
         }
         Map<String, Object> filtered = new LinkedHashMap<>(normalized);
+        filtered.remove(SelectionSetAnalyzer.EMPTY_PROJECTION_ALIAS);
         for (FieldMetadata field : model.fields()) {
             if (field.isPrivate() || (field.hasAuthRoles() && (authorizer == null || !authorizer.isAuthorized(field.authRoles())))) {
                 filtered.remove(field.name());
                 filtered.remove(field.dbColumnName());
             }
         }
-        if (analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-            return ResponseAssembler.stripHidden(filtered, analyzed.hiddenDependencyFields());
+        java.util.Set<String> hidden = SelectionSetAnalyzer.hiddenFieldsToStrip(analyzed);
+        if (!hidden.isEmpty()) {
+            return ResponseAssembler.stripHidden(filtered, hidden);
         }
         return filtered;
     }

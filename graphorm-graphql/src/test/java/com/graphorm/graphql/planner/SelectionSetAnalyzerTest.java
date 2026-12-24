@@ -263,6 +263,76 @@ class SelectionSetAnalyzerTest {
         assertThat(authorizedAdmin.requestedScalarFields()).doesNotContain("passwordHash");
     }
 
+    @Test
+    @DisplayName("selectMinimalField returns empty when a model or view has no safe scalar fields")
+    void shouldReturnEmptyMinimalFieldWhenNoSafeScalarExists() {
+        ModelMetadata privateOnly = ModelMetadata.builder("PrivateOnly")
+                .tableName("private_only")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).isPrivate(true).build())
+                .addField(FieldMetadata.builder("secret", String.class).isPrivate(true).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata protectedPk = ModelMetadata.builder("ProtectedPk")
+                .tableName("protected_pk")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("internalCode", String.class).isPrivate(true).build())
+                .addField(FieldMetadata.builder("auditToken", String.class).authRoles(List.of("AUDITOR")).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata relationOnly = ModelMetadata.builder("RelationOnly")
+                .tableName("relation_only")
+                .addRelation(RelationMetadata.builder("dept")
+                        .relationType(RelationType.MANY_TO_ONE)
+                        .sourceModel("RelationOnly")
+                        .targetModel("Department")
+                        .foreignKeyField("deptId")
+                        .referenceField("id")
+                        .build())
+                .build();
+
+        com.graphorm.core.metadata.ViewModelMetadata privateView = com.graphorm.core.metadata.ViewModelMetadata.builder("PrivateView")
+                .viewName("private_view")
+                .addField(FieldMetadata.builder("id", Long.class).isPrivate(true).build())
+                .addField(FieldMetadata.builder("salary", Double.class).authRoles(List.of("HR")).build())
+                .build();
+
+        assertThat(SelectionSetAnalyzer.selectMinimalField(null)).isEmpty();
+        assertThat(SelectionSetAnalyzer.selectMinimalField(privateOnly)).isEmpty();
+        assertThat(SelectionSetAnalyzer.selectMinimalField(protectedPk)).isEmpty();
+        assertThat(SelectionSetAnalyzer.selectMinimalField(relationOnly)).isEmpty();
+        assertThat(SelectionSetAnalyzer.selectMinimalField(privateView)).isEmpty();
+
+        ModelRegistry reg = ModelRegistry.builder()
+                .addModel(protectedPk)
+                .addModel(privateOnly)
+                .addViewModel(privateView)
+                .build();
+
+        StubSelectionSet metadataOnlySet = new StubSelectionSet(List.of(
+                new StubSelectedField("__typename", null, null)
+        ));
+
+        AnalyzedSelectionSet protectedMeta = SelectionSetAnalyzer.analyze(metadataOnlySet, protectedPk, reg, roles -> false);
+        assertThat(protectedMeta.requestedScalarFields()).isEmpty();
+        assertThat(protectedMeta.projectedColumns()).isEmpty();
+        assertThat(SelectionSetAnalyzer.effectiveProjectedColumns(protectedMeta))
+                .containsExactly(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER);
+
+        AnalyzedSelectionSet protectedUnavailable = SelectionSetAnalyzer.analyze((DataFetchingFieldSelectionSet) null, protectedPk, reg, roles -> false);
+        assertThat(protectedUnavailable.requestedScalarFields()).isEmpty();
+        assertThat(protectedUnavailable.projectedColumns()).isEmpty();
+        assertThat(SelectionSetAnalyzer.effectiveProjectedColumns(protectedUnavailable))
+                .containsExactly(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER);
+
+        AnalyzedSelectionSet privateEmpty = SelectionSetAnalyzer.analyze(new StubSelectionSet(List.of()), privateOnly, reg, roles -> true);
+        assertThat(privateEmpty.requestedScalarFields()).isEmpty();
+        assertThat(privateEmpty.projectedColumns()).isEmpty();
+        assertThat(SelectionSetAnalyzer.effectiveProjectedColumns(privateEmpty))
+                .containsExactly(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER);
+    }
+
     // --- Helper Stubs for DataFetchingFieldSelectionSet ---
 
     private record StubSelectedField(

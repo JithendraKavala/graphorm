@@ -665,4 +665,280 @@ class FieldAuthorizationTest {
         assertThatThrownBy(() -> createFetcher.get(createEnv))
                 .isInstanceOf(com.graphorm.core.exception.AccessDeniedException.class);
     }
+
+    @Test
+    @DisplayName("Metadata-only and unavailable projections remain safe when models/views have no safe scalar fields")
+    void shouldHandleModelsAndViewsWithoutSafeScalarsOnMetadataOnlyAndRelationQueries() throws Exception {
+        ModelMetadata privateOnly = ModelMetadata.builder("PrivateSecret")
+                .tableName("private_secrets")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).isPrivate(true).build())
+                .addField(FieldMetadata.builder("secretValue", String.class).dbColumnName("secret_value").isPrivate(true).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata protectedPk = ModelMetadata.builder("ProtectedAccount")
+                .tableName("protected_accounts")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("ownerId", Long.class).dbColumnName("owner_id").authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("secretKey", String.class).dbColumnName("secret_key").isPrivate(true).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata holder = ModelMetadata.builder("Holder")
+                .tableName("holders")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("accountId", Long.class).dbColumnName("account_id").build())
+                .addField(FieldMetadata.builder("account", Object.class).typeName("ProtectedAccount").relation("account").build())
+                .addField(FieldMetadata.builder("accounts", Object.class).typeName("ProtectedAccount").relation("accounts").build())
+                .addPrimaryKeyField("id")
+                .addRelation(RelationMetadata.builder("account")
+                        .relationType(RelationType.MANY_TO_ONE)
+                        .sourceModel("Holder")
+                        .targetModel("ProtectedAccount")
+                        .foreignKeyField("accountId")
+                        .referenceField("id")
+                        .build())
+                .addRelation(RelationMetadata.builder("accounts")
+                        .relationType(RelationType.ONE_TO_MANY)
+                        .sourceModel("Holder")
+                        .targetModel("ProtectedAccount")
+                        .foreignKeyField("id")
+                        .referenceField("ownerId")
+                        .build())
+                .build();
+
+        ViewModelMetadata restrictedView = ViewModelMetadata.builder("RestrictedView")
+                .viewName("restricted_view")
+                .databaseBacked(true)
+                .addField(FieldMetadata.builder("id", Long.class).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("internalFlag", String.class).dbColumnName("internal_flag").isPrivate(true).build())
+                .build();
+
+        ModelRegistry secRegistry = ModelRegistry.builder()
+                .addModel(privateOnly)
+                .addModel(protectedPk)
+                .addModel(holder)
+                .addViewModel(restrictedView)
+                .build();
+
+        String fullSdl = """
+                directive @auth(roles: [String!]!) on FIELD_DEFINITION
+
+                type PrivateSecret {
+                  _available: Boolean
+                }
+
+                type ProtectedAccount {
+                  id: ID! @auth(roles: ["ADMIN"])
+                  ownerId: Int @auth(roles: ["ADMIN"])
+                }
+
+                type PrivateSecretEdge { cursor: String! node: PrivateSecret! }
+                type PrivateSecretConnection { edges: [PrivateSecretEdge!]! pageInfo: PageInfo! totalCount: Int! }
+                type ProtectedAccountEdge { cursor: String! node: ProtectedAccount! }
+                type ProtectedAccountConnection { edges: [ProtectedAccountEdge!]! pageInfo: PageInfo! totalCount: Int! }
+
+                type RestrictedView {
+                  id: ID! @auth(roles: ["ADMIN"])
+                }
+                type RestrictedViewEdge { cursor: String! node: RestrictedView! }
+                type RestrictedViewConnection { edges: [RestrictedViewEdge!]! pageInfo: PageInfo! totalCount: Int! }
+
+                type PageInfo { hasNextPage: Boolean! hasPreviousPage: Boolean! startCursor: String endCursor: String }
+
+                type Holder {
+                  id: ID!
+                  account: ProtectedAccount
+                  accounts: [ProtectedAccount!]!
+                }
+
+                type Query {
+                  privateSecrets: [PrivateSecret!]!
+                  privateSecret(id: ID!): PrivateSecret
+                  privateSecretsConnection(first: Int, after: String): PrivateSecretConnection!
+                  protectedAccounts: [ProtectedAccount!]!
+                  protectedAccountsConnection(first: Int, after: String): ProtectedAccountConnection!
+                  restrictedViews: [RestrictedView!]!
+                  restrictedView(id: ID!): RestrictedView
+                  restrictedViewsConnection(first: Int, after: String): RestrictedViewConnection!
+                  holders: [Holder!]!
+                }
+                """;
+
+        List<SelectQuery> executedQueries = Collections.synchronizedList(new ArrayList<>());
+        PostgreSqlDialect dialect = new PostgreSqlDialect();
+        JdbcExecutor trackingExec = new JdbcExecutor(dummyDataSource, dialect) {
+            @Override
+            public List<Map<String, Object>> queryForList(SelectQuery query) {
+                executedQueries.add(query);
+                String table = query.source().identifier();
+                if ("holders".equals(table)) {
+                    return List.of(Map.of("id", 1L, "accountId", 10L));
+                }
+                if ("protected_accounts".equals(table)) {
+                    return List.of(Map.of("id", 10L, "ownerId", 1L));
+                }
+                return List.of(Map.of("_graphorm_empty", 1));
+            }
+
+            @Override
+            public Optional<Map<String, Object>> queryForObject(SelectQuery query) {
+                executedQueries.add(query);
+                return Optional.of(Map.of("_graphorm_empty", 1));
+            }
+        };
+
+        GraphOrmGraphQlEngine unprivEngine = GraphOrmGraphQlEngine.builder()
+                .modelRegistry(secRegistry)
+                .executor(trackingExec)
+                .schema(fullSdl)
+                .fieldAuthorizer(roles -> false)
+                .build();
+
+        // 1. Model with only @private fields -> metadata-only __typename
+        executedQueries.clear();
+        ExecutionResult privList = unprivEngine.execute("query { privateSecrets { __typename } }");
+        assertThat(privList.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(1);
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::alias)
+                .containsExactly("_graphorm_empty");
+        assertThat(dialect.buildSelect(executedQueries.getFirst()).sql())
+                .doesNotContain("SELECT *")
+                .doesNotContain("secret_value");
+
+        // 2. Model with role-protected PK + @private field -> list, single, and connection metadata-only __typename
+        executedQueries.clear();
+        ExecutionResult protList = unprivEngine.execute("query { protectedAccounts { __typename } }");
+        assertThat(protList.getErrors()).isEmpty();
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::alias)
+                .containsExactly("_graphorm_empty");
+        assertThat(dialect.buildSelect(executedQueries.getFirst()).sql())
+                .doesNotContain("SELECT *")
+                .doesNotContain("secret_key");
+
+        executedQueries.clear();
+        ExecutionResult privSingle = unprivEngine.execute("query { privateSecret(id: 1) { __typename } }");
+        assertThat(privSingle.getErrors()).isEmpty();
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::alias)
+                .containsExactly("_graphorm_empty");
+
+        executedQueries.clear();
+        ExecutionResult protConn = unprivEngine.execute("query { protectedAccountsConnection { __typename edges { cursor node { __typename } } } }");
+        assertThat(protConn.getErrors()).isEmpty();
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::alias)
+                .containsExactly("_graphorm_empty");
+        assertThat(dialect.buildSelect(executedQueries.getFirst()).sql())
+                .doesNotContain("SELECT *")
+                .doesNotContain("secret_key");
+
+        // 3. View with no safe scalar fields -> list, single, and connection metadata-only __typename
+        executedQueries.clear();
+        ExecutionResult viewList = unprivEngine.execute("query { restrictedViews { __typename } }");
+        assertThat(viewList.getErrors()).isEmpty();
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::alias)
+                .containsExactly("_graphorm_empty");
+        assertThat(dialect.buildSelect(executedQueries.getFirst()).sql()).doesNotContain("SELECT *");
+
+        executedQueries.clear();
+        ExecutionResult viewSingle = unprivEngine.execute("query { restrictedView(id: 1) { __typename } }");
+        assertThat(viewSingle.getErrors()).isEmpty();
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::alias)
+                .containsExactly("_graphorm_empty");
+
+        executedQueries.clear();
+        ExecutionResult viewConn = unprivEngine.execute("query { restrictedViewsConnection { __typename edges { node { __typename } } } }");
+        assertThat(viewConn.getErrors()).isEmpty();
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::alias)
+                .containsExactly("_graphorm_empty");
+
+        // 4. DataLoader relationship loading onto target model with role-protected PK & @private field
+        executedQueries.clear();
+        ExecutionResult relDataLoader = unprivEngine.execute("query { holders { id account { __typename } accounts { __typename } } }");
+        assertThat(relDataLoader.getErrors()).isEmpty();
+        assertThat(executedQueries).hasSize(3);
+        List<List<String>> relCols = executedQueries.subList(1, 3).stream()
+                .map(q -> q.columns().stream().map(ProjectedColumn::expression).toList())
+                .toList();
+        assertThat(relCols).containsExactlyInAnyOrder(List.of("id"), List.of("owner_id"));
+
+        // 5. Synchronous ModelRelationDataFetcher fallback (no DataLoader in env)
+        BatchRelationLoader batchLoader = new BatchRelationLoader(trackingExec, secRegistry);
+        ModelRelationDataFetcher toOneSync = new ModelRelationDataFetcher(
+                holder, holder.getRelation("account"), secRegistry, batchLoader);
+        ModelRelationDataFetcher toManySync = new ModelRelationDataFetcher(
+                holder, holder.getRelation("accounts"), secRegistry, batchLoader);
+
+        graphql.schema.SelectedField typenameField = (graphql.schema.SelectedField) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{graphql.schema.SelectedField.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getName", "getQualifiedName", "getFullyQualifiedName", "getResultKey" -> "__typename";
+                    case "getArguments" -> Map.of();
+                    default -> null;
+                }
+        );
+        graphql.schema.DataFetchingFieldSelectionSet metadataSs = (graphql.schema.DataFetchingFieldSelectionSet) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{graphql.schema.DataFetchingFieldSelectionSet.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getImmediateFields", "getFields" -> List.of(typenameField);
+                    default -> null;
+                }
+        );
+
+        // Synchronous metadata-only __typename
+        executedQueries.clear();
+        DataFetchingEnvironment syncMetaEnv = (DataFetchingEnvironment) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{DataFetchingEnvironment.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getSource" -> Map.of("id", 1L, "accountId", 10L);
+                    case "getSelectionSet" -> metadataSs;
+                    case "getGraphQlContext" -> graphql.GraphQLContext.newContext()
+                            .of(FieldAuthorizer.class, (FieldAuthorizer) roles -> false)
+                            .build();
+                    default -> null;
+                }
+        );
+        Object syncToOneVal = ((java.util.concurrent.CompletableFuture<?>) toOneSync.get(syncMetaEnv)).get();
+        Object syncToManyVal = ((java.util.concurrent.CompletableFuture<?>) toManySync.get(syncMetaEnv)).get();
+        assertThat(executedQueries).hasSize(2);
+        assertThat(executedQueries.get(0).columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+        assertThat(executedQueries.get(1).columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("owner_id");
+        assertThat((Map<?, ?>) syncToOneVal).isNotNull().isEmpty();
+        assertThat((List<?>) syncToManyVal).hasSize(1);
+        assertThat((Map<?, ?>) ((List<?>) syncToManyVal).getFirst()).isEmpty();
+
+        // Synchronous unavailable selectionSet (env.getSelectionSet() == null)
+        executedQueries.clear();
+        DataFetchingEnvironment syncNullSsEnv = (DataFetchingEnvironment) Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[]{DataFetchingEnvironment.class},
+                (p, m, args) -> switch (m.getName()) {
+                    case "getSource" -> Map.of("id", 1L, "accountId", 10L);
+                    case "getSelectionSet" -> null;
+                    case "getGraphQlContext" -> graphql.GraphQLContext.newContext()
+                            .of(FieldAuthorizer.class, (FieldAuthorizer) roles -> false)
+                            .build();
+                    default -> null;
+                }
+        );
+        Object syncNullToOne = ((java.util.concurrent.CompletableFuture<?>) toOneSync.get(syncNullSsEnv)).get();
+        assertThat(executedQueries).hasSize(1);
+        assertThat(executedQueries.getFirst().columns())
+                .extracting(ProjectedColumn::expression)
+                .containsExactly("id");
+        assertThat((Map<?, ?>) syncNullToOne).isNotNull().isEmpty();
+    }
 }

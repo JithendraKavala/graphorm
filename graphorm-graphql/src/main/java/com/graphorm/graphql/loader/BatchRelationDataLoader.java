@@ -9,6 +9,7 @@ import com.graphorm.core.metadata.RelationMetadata;
 import com.graphorm.graphql.planner.AnalyzedSelectionSet;
 import com.graphorm.graphql.planner.FieldTreeNode;
 import com.graphorm.graphql.planner.SelectionSetAnalyzer;
+import com.graphorm.graphql.response.ResponseAssembler;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
 import com.graphorm.graphql.security.SecurityPlannerInterceptor;
@@ -146,7 +147,10 @@ public class BatchRelationDataLoader implements MappedBatchLoaderWithContext<Obj
         }
 
         Set<String> selectedFields = new LinkedHashSet<>();
+        Set<String> requestedScalars = new LinkedHashSet<>();
+        Set<String> analyzedHiddenFields = new LinkedHashSet<>();
         boolean hasSelectionSet = false;
+        boolean hasRequestedRelations = false;
         if (environment != null && environment.getKeyContexts() != null && !environment.getKeyContexts().isEmpty()) {
             for (Object context : environment.getKeyContexts().values()) {
                 DataFetchingFieldSelectionSet selectionSet = extractSelectionSet(context);
@@ -162,6 +166,11 @@ public class BatchRelationDataLoader implements MappedBatchLoaderWithContext<Obj
                             return failedFuture;
                         }
                         selectedFields.addAll(analyzed.completeProjectedFields());
+                        requestedScalars.addAll(analyzed.requestedScalarFields());
+                        analyzedHiddenFields.addAll(analyzed.hiddenDependencyFields());
+                        if (!analyzed.requestedRelations().isEmpty()) {
+                            hasRequestedRelations = true;
+                        }
                     } else {
                         Map<String, FieldTreeNode> tree = SelectionSetAnalyzer.extractTree(selectionSet);
                         tree.values().stream().map(FieldTreeNode::name).forEach(selectedFields::add);
@@ -173,17 +182,21 @@ public class BatchRelationDataLoader implements MappedBatchLoaderWithContext<Obj
         if (targetEntity != null && !hasSelectionSet && selectedFields.isEmpty()) {
             selectedFields.addAll(authorizedNonPrivateFields(targetEntity, authorizer));
         }
-        if (targetEntity != null && selectedFields.isEmpty()) {
-            SelectionSetAnalyzer.selectMinimalField(targetEntity)
-                    .ifPresent(f -> selectedFields.add(f.name()));
-        }
 
-        final Set<String> effectiveSelectedFields = selectedFields;
+        final Set<String> effectiveSelectedFields = Collections.unmodifiableSet(selectedFields);
+        final Set<String> hiddenToStrip = collectHiddenFieldsToStrip(
+                targetEntity,
+                authorizer,
+                hasSelectionSet,
+                requestedScalars,
+                analyzedHiddenFields,
+                hasRequestedRelations
+        );
         if (asyncExecutor != null) {
-            return CompletableFuture.supplyAsync(() -> doBatchLoad(keys, effectiveSelectedFields), asyncExecutor);
+            return CompletableFuture.supplyAsync(() -> doBatchLoad(keys, effectiveSelectedFields, hiddenToStrip), asyncExecutor);
         } else {
             try {
-                return CompletableFuture.completedFuture(doBatchLoad(keys, effectiveSelectedFields));
+                return CompletableFuture.completedFuture(doBatchLoad(keys, effectiveSelectedFields, hiddenToStrip));
             } catch (Exception e) {
                 CompletableFuture<Map<Object, Object>> failedFuture = new CompletableFuture<>();
                 failedFuture.completeExceptionally(e);
@@ -192,7 +205,7 @@ public class BatchRelationDataLoader implements MappedBatchLoaderWithContext<Obj
         }
     }
 
-    private Map<Object, Object> doBatchLoad(Set<Object> keys, Set<String> selectedFields) {
+    private Map<Object, Object> doBatchLoad(Set<Object> keys, Set<String> selectedFields, Set<String> hiddenToStrip) {
         long start = System.nanoTime();
         try {
             Map<Object, Object> results = batchRelationLoader.loadByKeys(
@@ -203,7 +216,14 @@ public class BatchRelationDataLoader implements MappedBatchLoaderWithContext<Obj
             );
             long duration = System.nanoTime() - start;
             metricsListener.onBatchLoaded(sourceModel.name(), relation.relationName(), keys.size(), duration);
-            return results;
+            if (hiddenToStrip == null || hiddenToStrip.isEmpty() || results == null || results.isEmpty()) {
+                return results;
+            }
+            Map<Object, Object> sanitized = new java.util.LinkedHashMap<>(results.size());
+            for (Map.Entry<Object, Object> entry : results.entrySet()) {
+                sanitized.put(entry.getKey(), sanitizeRelationValue(entry.getValue(), hiddenToStrip));
+            }
+            return Collections.unmodifiableMap(sanitized);
         } catch (Exception e) {
             long duration = System.nanoTime() - start;
             metricsListener.onBatchLoaded(sourceModel.name(), relation.relationName(), keys.size(), duration);
@@ -232,18 +252,83 @@ public class BatchRelationDataLoader implements MappedBatchLoaderWithContext<Obj
         return FieldAuthorizerContext.resolve(null);
     }
 
-    private Set<String> authorizedNonPrivateFields(EntityMetadata targetEntity, FieldAuthorizer authorizer) {
+    /**
+     * Collects all scalar fields on {@code targetEntity} that are neither {@code @private}
+     * nor restricted by an unauthorized {@code @auth} role for the active caller.
+     */
+    public static Set<String> authorizedNonPrivateFields(EntityMetadata targetEntity, FieldAuthorizer authorizer) {
+        if (targetEntity == null) {
+            return Set.of();
+        }
+        FieldAuthorizer effectiveAuthorizer = authorizer != null ? authorizer : FieldAuthorizerContext.resolve(null);
         Set<String> allowed = new LinkedHashSet<>();
         for (FieldMetadata field : targetEntity.fields()) {
             if (field.isRelation() || field.isPrivate()) {
                 continue;
             }
-            if (field.hasAuthRoles() && !authorizer.isAuthorized(field.authRoles())) {
+            if (field.hasAuthRoles() && !effectiveAuthorizer.isAuthorized(field.authRoles())) {
                 continue;
             }
             allowed.add(field.name());
         }
         return allowed;
+    }
+
+    /**
+     * Computes hidden, unrequested, private, or unauthorized field/column names to strip from
+     * loaded relation payloads before returning from DataLoader or synchronous relation fetchers.
+     */
+    public static Set<String> collectHiddenFieldsToStrip(
+            EntityMetadata targetEntity,
+            FieldAuthorizer authorizer,
+            boolean hasSelectionSet,
+            Set<String> requestedScalars,
+            Set<String> analyzedHiddenFields,
+            boolean hasRequestedRelations
+    ) {
+        if (hasRequestedRelations) {
+            return Set.of();
+        }
+        FieldAuthorizer effectiveAuthorizer = authorizer != null ? authorizer : FieldAuthorizerContext.resolve(null);
+        Set<String> hiddenToStrip = new LinkedHashSet<>();
+        hiddenToStrip.add(SelectionSetAnalyzer.EMPTY_PROJECTION_ALIAS);
+        if (analyzedHiddenFields != null) {
+            hiddenToStrip.addAll(analyzedHiddenFields);
+        }
+        if (targetEntity != null) {
+            for (FieldMetadata field : targetEntity.fields()) {
+                if (field.isRelation()) {
+                    continue;
+                }
+                boolean disallowed = field.isPrivate()
+                        || (field.hasAuthRoles() && !effectiveAuthorizer.isAuthorized(field.authRoles()));
+                boolean unrequestedWithSelection = hasSelectionSet
+                        && (requestedScalars == null || !requestedScalars.contains(field.name()));
+                if (disallowed || unrequestedWithSelection) {
+                    hiddenToStrip.add(field.name());
+                    hiddenToStrip.add(field.dbColumnName());
+                }
+            }
+        }
+        return hiddenToStrip;
+    }
+
+    /**
+     * Strips hidden or unauthorized fields from a loaded to-one ({@link Map}) or to-many ({@link java.util.List})
+     * relation result without collapsing empty matched objects to {@code null}.
+     */
+    @SuppressWarnings("unchecked")
+    public static Object sanitizeRelationValue(Object value, Set<String> hiddenToStrip) {
+        if (value == null || hiddenToStrip == null || hiddenToStrip.isEmpty()) {
+            return value;
+        }
+        if (value instanceof Map<?, ?> mapVal) {
+            return ResponseAssembler.stripHidden((Map<String, Object>) mapVal, hiddenToStrip);
+        }
+        if (value instanceof java.util.List<?> listVal) {
+            return ResponseAssembler.stripHiddenList((java.util.List<Map<String, Object>>) listVal, hiddenToStrip);
+        }
+        return value;
     }
 
     public ModelMetadata sourceModel() {

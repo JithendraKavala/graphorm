@@ -186,7 +186,7 @@ public class RelationPlanner {
         // Build SelectQuery AST targeting the related table
         SelectQuery.Builder queryBuilder = SelectQuery.from(targetModel.tableName());
 
-        if (selectedFields != null && !selectedFields.isEmpty()) {
+        if (selectedFields != null) {
             boolean targetJoinProjected = false;
             Set<String> projectedFields = new LinkedHashSet<>();
             Set<String> requiredNestedJoinFields = new LinkedHashSet<>();

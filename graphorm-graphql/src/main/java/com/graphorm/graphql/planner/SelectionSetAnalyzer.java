@@ -7,6 +7,7 @@ import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.metadata.RelationMetadata;
 import com.graphorm.core.metadata.ViewModelMetadata;
 import com.graphorm.core.query.ProjectedColumn;
+import com.graphorm.core.query.SelectQuery;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
 import graphql.schema.DataFetchingEnvironment;
@@ -40,6 +41,11 @@ public final class SelectionSetAnalyzer {
             "__schema",
             "__type"
     );
+
+    public static final String EMPTY_PROJECTION_ALIAS = "_graphorm_empty";
+
+    public static final ProjectedColumn EMPTY_PROJECTION_MARKER =
+            ProjectedColumn.hidden("COALESCE(1, 1)", EMPTY_PROJECTION_ALIAS);
 
     private SelectionSetAnalyzer() {}
 
@@ -311,6 +317,9 @@ public final class SelectionSetAnalyzer {
     /**
      * Selects the minimal safe scalar field on an entity for queries that request no scalar fields
      * (such as metadata-only {@code __typename} queries).
+     *
+     * <p>Returns {@link Optional#empty()} when no non-relation, non-private, unrestricted field exists
+     * so callers never fall back to implicitly projecting {@code @private} or {@code @auth}-protected columns.
      */
     public static Optional<FieldMetadata> selectMinimalField(EntityMetadata entity) {
         if (entity == null) {
@@ -329,15 +338,62 @@ public final class SelectionSetAnalyzer {
                 return Optional.of(field);
             }
         }
-        if (entity instanceof ModelMetadata model && !model.primaryKeyFields().isEmpty()) {
-            FieldMetadata pkField = model.findField(model.primaryKeyFields().getFirst()).orElse(null);
-            if (pkField != null && !pkField.isRelation()) {
-                return Optional.of(pkField);
-            }
+        return Optional.empty();
+    }
+
+    /**
+     * Returns the columns to project in SQL for an analyzed selection set.
+     *
+     * <p>When no scalar or dependency columns are projected (for example a metadata-only query on an
+     * entity without any safe scalar field), returns a single hidden constant marker so SQL builders
+     * do not fall back to emitting {@code SELECT *}.
+     */
+    public static List<ProjectedColumn> effectiveProjectedColumns(AnalyzedSelectionSet analyzed) {
+        if (analyzed == null || !analyzed.projectedColumns().isEmpty()) {
+            return analyzed == null ? List.of() : analyzed.projectedColumns();
         }
-        return entity.fields().stream()
-                .filter(f -> !f.isRelation())
-                .findFirst();
+        return List.of(EMPTY_PROJECTION_MARKER);
+    }
+
+    /**
+     * Returns hidden field/marker names that should be stripped from a normalized row map
+     * before returning from top-level model or view fetchers.
+     */
+    public static Set<String> hiddenFieldsToStrip(AnalyzedSelectionSet analyzed) {
+        if (analyzed == null) {
+            return Set.of();
+        }
+        if (!analyzed.requestedRelations().isEmpty()) {
+            return analyzed.projectedColumns().isEmpty() ? Set.of(EMPTY_PROJECTION_ALIAS) : Set.of();
+        }
+        if (analyzed.hiddenDependencyFields().isEmpty()) {
+            return analyzed.projectedColumns().isEmpty() ? Set.of(EMPTY_PROJECTION_ALIAS) : Set.of();
+        }
+        Set<String> hidden = new LinkedHashSet<>(analyzed.hiddenDependencyFields());
+        hidden.add(EMPTY_PROJECTION_ALIAS);
+        return Collections.unmodifiableSet(hidden);
+    }
+
+    /**
+     * Ensures a built {@link SelectQuery} never has an empty column list, substituting
+     * {@link #EMPTY_PROJECTION_MARKER} so SQL dialects do not emit {@code SELECT *}.
+     */
+    public static SelectQuery withEmptyProjectionMarker(SelectQuery query) {
+        if (query == null || !query.columns().isEmpty()) {
+            return query;
+        }
+        return new SelectQuery(
+                query.source(),
+                query.tableAlias(),
+                List.of(EMPTY_PROJECTION_MARKER),
+                query.joins(),
+                query.where(),
+                query.groupBy(),
+                query.having(),
+                query.orderBy(),
+                query.limit(),
+                query.offset()
+        );
     }
 
     private static void populateSafeFallbackFields(

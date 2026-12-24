@@ -105,8 +105,10 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
         }
 
         Set<String> selectedFieldNames = null;
-        if (analyzed != null && !analyzed.completeProjectedFields().isEmpty()) {
-            selectedFieldNames = new LinkedHashSet<>(analyzed.completeProjectedFields());
+        if (analyzed != null) {
+            selectedFieldNames = analyzed.completeProjectedFields().isEmpty()
+                    ? Set.of(SelectionSetAnalyzer.EMPTY_PROJECTION_ALIAS)
+                    : new LinkedHashSet<>(analyzed.completeProjectedFields());
         }
 
         ViewQueryPlanner.ViewQueryBuilder builder = ViewQueryPlanner.plan(view, registry, selectedFieldNames, dialect);
@@ -133,7 +135,8 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
             builder.offset(offset);
         }
 
-        SelectQuery query = builder.build();
+        SelectQuery query = SelectionSetAnalyzer.withEmptyProjectionMarker(builder.build());
+        Set<String> hiddenToStrip = SelectionSetAnalyzer.hiddenFieldsToStrip(analyzed);
         Optional<GraphOrmCacheManager> cacheOpt = executor.cacheManager();
         if (view.isCached() && cacheOpt.isPresent()) {
             GraphOrmCacheManager cm = cacheOpt.get();
@@ -149,8 +152,8 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
                     .map(r -> EntityRowNormalizer.normalize(r, view))
                     .toList();
             List<Map<String, Object>> result = normalizedRows;
-            if (analyzed != null && !analyzed.hiddenDependencyFields().isEmpty()) {
-                result = ResponseAssembler.stripHiddenList(normalizedRows, analyzed.hiddenDependencyFields());
+            if (!hiddenToStrip.isEmpty()) {
+                result = ResponseAssembler.stripHiddenList(normalizedRows, hiddenToStrip);
             }
             cm.put(cacheKey, result, view.cacheTtl(), view.cacheTags());
             return result;
@@ -161,8 +164,8 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
                 .map(r -> EntityRowNormalizer.normalize(r, view))
                 .toList();
 
-        if (analyzed != null && !analyzed.hiddenDependencyFields().isEmpty()) {
-            return ResponseAssembler.stripHiddenList(normalizedRows, analyzed.hiddenDependencyFields());
+        if (!hiddenToStrip.isEmpty()) {
+            return ResponseAssembler.stripHiddenList(normalizedRows, hiddenToStrip);
         }
         return normalizedRows;
     }

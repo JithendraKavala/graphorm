@@ -242,4 +242,18 @@ class RelationPlannerTest {
                 .orElseThrow();
         assertThat(profileFkCol.isHiddenDependency()).isTrue();
     }
+
+    @Test
+    @DisplayName("Empty non-null selectedFields projects only hidden target join column instead of all model columns")
+    void shouldProjectOnlyHiddenJoinColumnWhenSelectedFieldsIsEmpty() {
+        RelationPlan plan = planner.plan("Department", "students", List.of(1L), List.of());
+
+        List<ProjectedColumn> projected = plan.selectQuery().columns();
+        assertThat(projected).hasSize(1);
+        assertThat(projected.getFirst().expression()).isEqualTo("department_id");
+        assertThat(projected.getFirst().isHiddenDependency()).isTrue();
+        assertThat(projected)
+                .extracting(ProjectedColumn::expression)
+                .doesNotContain("id", "name", "email", "profile_id");
+    }
 }

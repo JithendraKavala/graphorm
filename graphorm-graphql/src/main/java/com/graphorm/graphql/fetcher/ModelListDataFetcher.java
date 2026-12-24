@@ -100,8 +100,8 @@ public class ModelListDataFetcher implements DataFetcher<List<Map<String, Object
         }
 
         SelectQuery.Builder builder = SelectBuilder.forEntity(model, registry);
-        if (analyzed != null && !analyzed.projectedColumns().isEmpty()) {
-            builder.columns(analyzed.projectedColumns());
+        if (analyzed != null) {
+            builder.columns(SelectionSetAnalyzer.effectiveProjectedColumns(analyzed));
         }
 
         WherePredicate where = argumentBinder.bindWhere(env, model);
@@ -127,6 +127,7 @@ public class ModelListDataFetcher implements DataFetcher<List<Map<String, Object
         }
 
         SelectQuery query = builder.build();
+        java.util.Set<String> hiddenToStrip = SelectionSetAnalyzer.hiddenFieldsToStrip(analyzed);
         Optional<GraphOrmCacheManager> cacheOpt = executor.cacheManager();
         if (model.isCached() && cacheOpt.isPresent()) {
             GraphOrmCacheManager cm = cacheOpt.get();
@@ -141,8 +142,8 @@ public class ModelListDataFetcher implements DataFetcher<List<Map<String, Object
             List<Map<String, Object>> normalizedRows = rows.stream()
                     .map(r -> EntityRowNormalizer.normalize(r, model))
                     .toList();
-            if (analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-                normalizedRows = ResponseAssembler.stripHiddenList(normalizedRows, analyzed.hiddenDependencyFields());
+            if (!hiddenToStrip.isEmpty()) {
+                normalizedRows = ResponseAssembler.stripHiddenList(normalizedRows, hiddenToStrip);
             }
             cm.put(cacheKey, normalizedRows, model.cacheTtl(), model.cacheTags());
             return normalizedRows;
@@ -152,8 +153,8 @@ public class ModelListDataFetcher implements DataFetcher<List<Map<String, Object
         List<Map<String, Object>> normalizedRows = rows.stream()
                 .map(r -> EntityRowNormalizer.normalize(r, model))
                 .toList();
-        if (analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-            return ResponseAssembler.stripHiddenList(normalizedRows, analyzed.hiddenDependencyFields());
+        if (!hiddenToStrip.isEmpty()) {
+            return ResponseAssembler.stripHiddenList(normalizedRows, hiddenToStrip);
         }
         return normalizedRows;
     }
