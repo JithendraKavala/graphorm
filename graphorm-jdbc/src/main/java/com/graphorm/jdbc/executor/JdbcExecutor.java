@@ -21,6 +21,7 @@ import com.graphorm.core.metadata.FieldMetadata;
 import com.graphorm.core.metadata.ModelMetadata;
 import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.query.ComparisonOperator;
+import com.graphorm.core.query.QueryGuards;
 import com.graphorm.core.query.WherePredicate;
 import com.graphorm.core.tenant.TenantContext;
 import com.graphorm.jdbc.builder.BatchInsertBuilder;
@@ -484,27 +485,62 @@ public class JdbcExecutor implements QueryExecutionEngine {
         log.debug("Opening streaming cursor for: {} with fetchSize={}", boundSql.sql(), fetchSize);
 
         Connection conn = null;
+        PreparedStatement ps = null;
+        ResultSet rs = null;
+        boolean wasAutoCommit = true;
+        boolean autoCommitChanged = false;
         try {
             conn = connectionProvider.getConnection(dataSource);
-            boolean wasAutoCommit = conn.getAutoCommit();
+            wasAutoCommit = conn.getAutoCommit();
             if (wasAutoCommit) {
                 conn.setAutoCommit(false);
+                autoCommitChanged = true;
             }
-            PreparedStatement ps = conn.prepareStatement(boundSql.sql(), ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
+            ps = conn.prepareStatement(boundSql.sql(), ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
             ps.setFetchSize(fetchSize > 0 ? fetchSize : DEFAULT_FETCH_SIZE);
             bindParameters(ps, boundSql.parameters());
 
-            ResultSet rs = ps.executeQuery();
+            rs = ps.executeQuery();
             return new DefaultCursor<>(conn, ps, rs, rowMapper, connectionProvider, dataSource, wasAutoCommit, errorTranslator, boundSql.sql());
-        } catch (SQLException e) {
+        } catch (Throwable t) {
+            if (rs != null) {
+                try {
+                    rs.close();
+                } catch (Exception closeEx) {
+                    log.warn("Failed to close ResultSet on streaming failure: {}", closeEx.getMessage(), closeEx);
+                }
+            }
+            if (ps != null) {
+                try {
+                    ps.close();
+                } catch (Exception closeEx) {
+                    log.warn("Failed to close PreparedStatement on streaming failure: {}", closeEx.getMessage(), closeEx);
+                }
+            }
             if (conn != null) {
+                if (autoCommitChanged) {
+                    try {
+                        conn.setAutoCommit(true);
+                    } catch (SQLException acEx) {
+                        log.warn("Failed to restore autoCommit on streaming failure: {}", acEx.getMessage(), acEx);
+                    }
+                }
                 try {
                     connectionProvider.releaseConnection(conn, dataSource);
                 } catch (SQLException closeEx) {
                     log.warn("Failed to release connection on streaming failure: {}", closeEx.getMessage(), closeEx);
                 }
             }
-            throw errorTranslator.translate("Streaming query execution", boundSql.sql(), e);
+            if (t instanceof SQLException sqlEx) {
+                throw errorTranslator.translate("Streaming query execution", boundSql.sql(), sqlEx);
+            }
+            if (t instanceof RuntimeException rtEx) {
+                throw rtEx;
+            }
+            if (t instanceof Error err) {
+                throw err;
+            }
+            throw new RuntimeException("Streaming query execution failed: " + t.getMessage(), t);
         }
     }
 
@@ -715,6 +751,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
     }
 
     public int executeUpdate(InsertQuery query) {
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "INSERT");
+        }
         if (query.table() != null && findNotifiableModel(query.table().tableName(), NotifyEventType.CREATE).isPresent()) {
             Optional<Map<String, Object>> res = executeInsertAndReturn(query);
             return res.isPresent() ? 1 : 0;
@@ -733,6 +772,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
 
     @Override
     public int executeUpdate(UpdateQuery query) {
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "UPDATE");
+        }
         if (query.table() != null && findNotifiableModel(query.table().tableName(), NotifyEventType.UPDATE).isPresent() && dialect.supportsReturning()) {
             Optional<Map<String, Object>> res = executeUpdateAndReturn(query);
             return res.isPresent() ? 1 : 0;
@@ -755,6 +797,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
     @Override
     public Optional<Map<String, Object>> executeUpdateAndReturn(UpdateQuery query) {
         Objects.requireNonNull(query, "UpdateQuery must not be null");
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "UPDATE");
+        }
         Optional<Map<String, Object>> result;
         if (dialect.supportsReturning()) {
             BoundSql boundSql = UpdateBuilder.of(dialect)
@@ -806,6 +851,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
 
     @Override
     public int executeUpdate(DeleteQuery query) {
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "DELETE");
+        }
         int res = executeUpdate(dialect.buildDeleteSql(query));
         if (query.table() != null) {
             evictCacheForTable(query.table().tableName());
@@ -827,6 +875,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
     }
 
     public int executeUpsert(UpsertQuery query) {
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "UPSERT");
+        }
         int res = executeUpdate(dialect.buildUpsertSql(query));
         if (query.table() != null) {
             evictCacheForTable(query.table().tableName());
@@ -835,6 +886,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
     }
 
     public Optional<Map<String, Object>> executeUpsertAndReturn(UpsertQuery query) {
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "UPSERT");
+        }
         Optional<Map<String, Object>> result;
         if (query.returning() != null && !query.returning().isEmpty()) {
             result = queryForObject(dialect.buildUpsertSql(query));
@@ -862,6 +916,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
     @Override
     public int executeBatchInsert(BatchInsertQuery query) {
         Objects.requireNonNull(query, "BatchInsertQuery must not be null");
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "INSERT");
+        }
         int rowCount = query.rows().size();
         int colCount = query.columns().size();
         int totalParams = rowCount * colCount;
@@ -894,6 +951,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
     @Override
     public List<Map<String, Object>> executeBatchInsertAndReturn(BatchInsertQuery query) {
         Objects.requireNonNull(query, "BatchInsertQuery must not be null");
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "INSERT");
+        }
         int rowCount = query.rows().size();
         int colCount = query.columns().size();
         int totalParams = rowCount * colCount;
@@ -935,6 +995,10 @@ public class JdbcExecutor implements QueryExecutionEngine {
     }
 
     public int executeBulkUpdate(BulkUpdateQuery query) {
+        Objects.requireNonNull(query, "BulkUpdateQuery must not be null");
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "UPDATE");
+        }
         int res = executeUpdate(dialect.buildBulkUpdateSql(query));
         if (query.table() != null) {
             evictCacheForTable(query.table().tableName());
@@ -1036,6 +1100,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
      * @return the returned instance if mapped
      */
     public <T> Optional<T> executeInsertAndReturn(InsertQuery query, Class<T> targetClass) {
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "INSERT");
+        }
         Optional<T> res;
         if (dialect.supportsReturning()) {
             BoundSql boundSql = InsertBuilder.of(dialect)
@@ -1068,6 +1135,9 @@ public class JdbcExecutor implements QueryExecutionEngine {
      */
     @Override
     public Optional<Map<String, Object>> executeInsertAndReturn(InsertQuery query) {
+        if (query.table() != null) {
+            ensureWritableTable(query.table().tableName(), "INSERT");
+        }
         Optional<Map<String, Object>> result;
         if (dialect.supportsReturning()) {
             BoundSql boundSql = InsertBuilder.of(dialect)
@@ -1089,6 +1159,17 @@ public class JdbcExecutor implements QueryExecutionEngine {
             });
         }
         return result;
+    }
+
+    private void ensureWritableTable(String tableName, String operation) {
+        ModelRegistry reg = this.modelRegistry;
+        if (reg == null || tableName == null) {
+            return;
+        }
+        reg.findModelByTable(tableName).ifPresent(m -> QueryGuards.assertWritable(m, operation));
+        reg.getAllViewModels().stream()
+                .filter(v -> tableName.equals(v.viewName()))
+                .forEach(v -> QueryGuards.assertWritable(v, operation));
     }
 
     private Optional<Map<String, Object>> executeInsertWithGeneratedKeys(InsertQuery query) {

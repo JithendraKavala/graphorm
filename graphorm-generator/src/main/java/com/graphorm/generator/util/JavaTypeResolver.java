@@ -7,8 +7,12 @@ import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeName;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * Resolves schema field definitions and metadata into JavaPoet {@link TypeName}s.
@@ -54,7 +58,11 @@ public final class JavaTypeResolver {
             case "String" -> TypeName.get(String.class);
             case "Boolean" -> TypeName.get(Boolean.class);
             case "Float", "Double" -> TypeName.get(Double.class);
+            case "Decimal", "BigDecimal" -> ClassName.get(BigDecimal.class);
             case "DateTime", "Instant" -> ClassName.get(Instant.class);
+            case "Date", "LocalDate" -> ClassName.get(LocalDate.class);
+            case "Time", "LocalTime" -> ClassName.get(LocalTime.class);
+            case "UUID" -> ClassName.get(UUID.class);
             case "Json" -> TypeName.get(String.class);
             case "Bytes" -> ArrayTypeName.of(TypeName.BYTE);
             default -> {

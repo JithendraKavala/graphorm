@@ -126,7 +126,7 @@ public final class GraphOrmGraphQlEngine {
         Objects.requireNonNull(executionInput, "ExecutionInput must not be null");
         ExecutionInput input = executionInput.transform(b -> {
             b.dataLoaderRegistry(createDataLoaderRegistry());
-            if (fieldAuthorizer != null) {
+            if (fieldAuthorizer != null && executionInput.getGraphQLContext().get(FieldAuthorizer.class) == null) {
                 b.graphQLContext(ctx -> ctx.of(FieldAuthorizer.class, fieldAuthorizer));
             }
         });
@@ -150,7 +150,7 @@ public final class GraphOrmGraphQlEngine {
         private Integer maxQueryDepth;
         private Integer maxQueryComplexity;
         private FieldComplexityCalculator fieldComplexityCalculator = new DefaultFieldComplexityCalculator();
-        private FieldAuthorizer fieldAuthorizer = FieldAuthorizer.PERMIT_ALL;
+        private FieldAuthorizer fieldAuthorizer;
         private DataLoaderMetricsListener dataLoaderMetricsListener = DataLoaderMetricsListener.NO_OP;
         private Consumer<RuntimeWiring.Builder> customWiringConsumer;
         private Consumer<GraphQL.Builder> customGraphQLBuilderConsumer;

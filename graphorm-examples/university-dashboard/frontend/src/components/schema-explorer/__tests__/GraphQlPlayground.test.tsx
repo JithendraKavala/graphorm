@@ -37,4 +37,31 @@ describe('GraphQlPlayground Component', () => {
     expect(screen.getByText(/Zero N\+1 Invariant/i)).toBeInTheDocument();
     expect(screen.getByText(/-- Query 1 \(Root selection with projected columns\):/i)).toBeInTheDocument();
   });
+
+  it('switches to EXPLAIN (ANALYZE, BUFFERS) tab and renders PostgreSQL execution tree and metrics', () => {
+    render(<GraphQlPlayground />);
+    const explainTab = screen.getByRole('button', { name: /EXPLAIN \(ANALYZE, BUFFERS\)/i });
+    fireEvent.click(explainTab);
+
+    expect(screen.getByText(/PostgreSQL EXPLAIN \(ANALYZE, BUFFERS, TIMING, FORMAT JSON\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/100% Buffer Cache Hit/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Index Scan using idx_students_dept on students/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Normalized Query Fingerprint:/i)).toBeInTheDocument();
+    expect(screen.getByText(/4 blocks \(0 disk read\)/i)).toBeInTheDocument();
+  });
+
+  it('executes DoS complexity limit query and renders GraphOrmComplexityExceededException', async () => {
+    render(<GraphQlPlayground />);
+    const complexityPreset = screen.getByText('DoS Defense: Query Complexity Limit (> 150)');
+    fireEvent.click(complexityPreset);
+
+    const runBtn = screen.getByRole('button', { name: /Run Document/i });
+    fireEvent.click(runBtn);
+
+    const errorMsg = await screen.findByText(/Query complexity limit of 150 exceeded/i);
+    expect(errorMsg).toBeInTheDocument();
+    expect(
+      screen.getByText(/com\.graphorm\.graphql\.security\.GraphOrmComplexityExceededException/i)
+    ).toBeInTheDocument();
+  });
 });

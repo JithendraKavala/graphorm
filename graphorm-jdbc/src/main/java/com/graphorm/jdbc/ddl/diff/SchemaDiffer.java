@@ -205,7 +205,8 @@ public final class SchemaDiffer {
         // 5. Check Constraints
         for (CheckConstraintMetadata targetChk : targetTable.checkConstraints()) {
             boolean matches = baselineTable.checkConstraints().stream()
-                    .anyMatch(baseChk -> baseChk.name().equalsIgnoreCase(targetChk.name()));
+                    .anyMatch(baseChk -> baseChk.name().equalsIgnoreCase(targetChk.name())
+                            && areCheckExpressionsEquivalent(baseChk.expression(), targetChk.expression()));
             if (!matches) {
                 diff.addCheckConstraint(targetChk);
             }
@@ -213,13 +214,49 @@ public final class SchemaDiffer {
 
         for (CheckConstraintMetadata baseChk : baselineTable.checkConstraints()) {
             boolean matches = targetTable.checkConstraints().stream()
-                    .anyMatch(targetChk -> targetChk.name().equalsIgnoreCase(baseChk.name()));
+                    .anyMatch(targetChk -> targetChk.name().equalsIgnoreCase(baseChk.name())
+                            && areCheckExpressionsEquivalent(baseChk.expression(), targetChk.expression()));
             if (!matches) {
                 diff.dropCheckConstraint(baseChk.name());
             }
         }
 
         return diff.build();
+    }
+
+    private static boolean areCheckExpressionsEquivalent(String expr1, String expr2) {
+        if (expr1 == null && expr2 == null) {
+            return true;
+        }
+        if (expr1 == null || expr2 == null) {
+            return false;
+        }
+        return normalizeCheckExpression(expr1).equals(normalizeCheckExpression(expr2));
+    }
+
+    private static String normalizeCheckExpression(String expr) {
+        String collapsed = expr.trim().replaceAll("\\s+", " ");
+        while (collapsed.startsWith("(") && collapsed.endsWith(")")) {
+            String inner = collapsed.substring(1, collapsed.length() - 1).trim();
+            if (!hasBalancedParens(inner)) {
+                break;
+            }
+            collapsed = inner;
+        }
+        return collapsed;
+    }
+
+    private static boolean hasBalancedParens(String s) {
+        int depth = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')') {
+                depth--;
+                if (depth < 0) return false;
+            }
+        }
+        return depth == 0;
     }
 
     private static boolean areColumnListsEqual(List<String> l1, List<String> l2) {

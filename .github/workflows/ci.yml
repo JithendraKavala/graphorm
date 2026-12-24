@@ -48,3 +48,30 @@ jobs:
 
       - name: Run Maven Tests
         run: mvn -B clean test
+
+  frontend:
+    name: Frontend Typecheck & Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: graphorm-examples/university-dashboard/frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: graphorm-examples/university-dashboard/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run Vitest tests
+        run: npm test

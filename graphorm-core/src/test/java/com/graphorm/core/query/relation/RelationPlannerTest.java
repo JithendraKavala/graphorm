@@ -225,4 +225,35 @@ class RelationPlannerTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Relation 'unknownRelation' not found");
     }
+
+    @Test
+    @DisplayName("Should auto-inject hidden FK columns for 2-hop nested relations requested in selectedFields")
+    void shouldAutoInjectHiddenFkForTwoHopNestedRelation() {
+        // Department -> students, requesting Student.name and nested relation 'profile'
+        RelationPlan plan = planner.plan("Department", "students", List.of(1L), List.of("name", "profile"));
+
+        List<ProjectedColumn> projected = plan.selectQuery().columns();
+        assertThat(projected)
+                .extracting(ProjectedColumn::expression)
+                .contains("name", "department_id", "profile_id");
+        ProjectedColumn profileFkCol = projected.stream()
+                .filter(c -> c.expression().equals("profile_id"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(profileFkCol.isHiddenDependency()).isTrue();
+    }
+
+    @Test
+    @DisplayName("Empty non-null selectedFields projects only hidden target join column instead of all model columns")
+    void shouldProjectOnlyHiddenJoinColumnWhenSelectedFieldsIsEmpty() {
+        RelationPlan plan = planner.plan("Department", "students", List.of(1L), List.of());
+
+        List<ProjectedColumn> projected = plan.selectQuery().columns();
+        assertThat(projected).hasSize(1);
+        assertThat(projected.getFirst().expression()).isEqualTo("department_id");
+        assertThat(projected.getFirst().isHiddenDependency()).isTrue();
+        assertThat(projected)
+                .extracting(ProjectedColumn::expression)
+                .doesNotContain("id", "name", "email", "profile_id");
+    }
 }

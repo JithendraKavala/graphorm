@@ -97,18 +97,19 @@ public class ModelSingleDataFetcher implements DataFetcher<Map<String, Object>> 
 
         if (analyzed != null) {
             FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
-            SecurityPlannerInterceptor.verifyFieldAccess(model, analyzed.requestedScalarFields(), authorizer);
+            SecurityPlannerInterceptor.verifySelectionAccess(model, analyzed, registry, authorizer);
         }
 
         SelectQuery.Builder builder = SelectBuilder.forEntity(model, registry);
-        if (analyzed != null && !analyzed.projectedColumns().isEmpty()) {
-            builder.columns(analyzed.projectedColumns());
+        if (analyzed != null) {
+            builder.columns(SelectionSetAnalyzer.effectiveProjectedColumns(analyzed));
         }
 
         SelectQuery query = builder
                 .where(WherePredicate.eq(pkColumn, idValue))
                 .limit(1)
                 .build();
+        java.util.Set<String> hiddenToStrip = SelectionSetAnalyzer.hiddenFieldsToStrip(analyzed);
 
         Optional<GraphOrmCacheManager> cacheOpt = executor.cacheManager();
         if (model.isCached() && cacheOpt.isPresent()) {
@@ -123,10 +124,9 @@ public class ModelSingleDataFetcher implements DataFetcher<Map<String, Object>> 
                 return (Map<String, Object>) cached.get();
             }
             Optional<Map<String, Object>> row = executor.queryForObject(query);
-            Map<String, Object> normalized = row.map(r -> EntityRowNormalizer.normalize(r, model)).orElse(null);
-            Map<String, Object> result = normalized;
-            if (normalized != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-                result = ResponseAssembler.stripHidden(normalized, analyzed.hiddenDependencyFields());
+            Map<String, Object> result = row.map(r -> EntityRowNormalizer.normalize(r, model)).orElse(null);
+            if (result != null && !hiddenToStrip.isEmpty()) {
+                result = ResponseAssembler.stripHidden(result, hiddenToStrip);
             }
             if (result != null) {
                 cm.put(cacheKey, result, model.cacheTtl(), model.cacheTags());
@@ -136,8 +136,8 @@ public class ModelSingleDataFetcher implements DataFetcher<Map<String, Object>> 
 
         Optional<Map<String, Object>> row = executor.queryForObject(query);
         Map<String, Object> normalized = row.map(r -> EntityRowNormalizer.normalize(r, model)).orElse(null);
-        if (normalized != null && analyzed != null && analyzed.requestedRelations().isEmpty() && !analyzed.hiddenDependencyFields().isEmpty()) {
-            return ResponseAssembler.stripHidden(normalized, analyzed.hiddenDependencyFields());
+        if (normalized != null && !hiddenToStrip.isEmpty()) {
+            return ResponseAssembler.stripHidden(normalized, hiddenToStrip);
         }
         return normalized;
     }

@@ -23,13 +23,15 @@ export default defineConfig({
     proxy: proxyConfig,
   },
   preview: {
-    port: 5173,
+    port: 4173,
     host: true,
+    allowedHosts: ['localhost', '127.0.0.1'],
     proxy: proxyConfig,
   },
   test: {
     globals: true,
     environment: 'jsdom',
+    pool: 'vmThreads',
     setupFiles: ['./src/test/setup.ts'],
   },
 });

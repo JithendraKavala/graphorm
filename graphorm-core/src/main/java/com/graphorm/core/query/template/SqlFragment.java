@@ -14,14 +14,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Safe SQL fragment template escape hatch.
  * Ensures all SQL identifiers (tables, views, columns) referenced in templates are validated against
- * the {@link ModelRegistry} and safely formatted, and all parameters (:name or ?) are extracted into
- * a positional parameter list with 100% parameter extraction.
+ * the {@link ModelRegistry} and safely formatted using a dialect-aware identifier quoter, and all
+ * parameters (:name or ?) are extracted into a positional parameter list with 100% parameter extraction.
  */
 public record SqlFragment(
         String sql,
@@ -30,6 +31,8 @@ public record SqlFragment(
 
     private static final Pattern IDENTIFIER_TAG_PATTERN = Pattern.compile("\\{(table|col|column|view):([a-zA-Z0-9_.]+)\\}");
     private static final Pattern NAMED_PARAM_PATTERN = Pattern.compile("(?<!:):([a-zA-Z0-9_]+)");
+    private static final UnaryOperator<String> DEFAULT_IDENTIFIER_QUOTER =
+            ident -> "\"" + ident.replace("\"", "\"\"") + "\"";
 
     public SqlFragment {
         Objects.requireNonNull(sql, "SQL must not be null");
@@ -77,17 +80,45 @@ public record SqlFragment(
     }
 
     /**
+     * Compiles a template string using a dialect-specific identifier quoter (e.g. {@code dialect::quoteIdentifier}).
+     *
+     * @param template         the template string
+     * @param registry         the model registry
+     * @param parameters       named parameter values
+     * @param identifierQuoter dialect-aware identifier quoting function
+     * @return compiled SqlFragment with positional '?' markers and bound parameters
+     */
+    public static SqlFragment compile(
+            String template,
+            ModelRegistry registry,
+            Map<String, Object> parameters,
+            UnaryOperator<String> identifierQuoter
+    ) {
+        return builder(registry)
+                .identifierQuoter(identifierQuoter)
+                .template(template)
+                .params(parameters)
+                .build();
+    }
+
+    /**
      * Fluent builder for {@link SqlFragment}.
      */
     public static final class Builder {
         private final ModelRegistry registry;
         private String template;
         private String defaultEntityName;
+        private UnaryOperator<String> identifierQuoter = DEFAULT_IDENTIFIER_QUOTER;
         private final Map<String, Object> params = new LinkedHashMap<>();
         private final List<Object> positionalParams = new ArrayList<>();
 
         private Builder(ModelRegistry registry) {
             this.registry = Objects.requireNonNull(registry, "ModelRegistry must not be null");
+        }
+
+        public Builder identifierQuoter(UnaryOperator<String> identifierQuoter) {
+            this.identifierQuoter = Objects.requireNonNull(identifierQuoter, "Identifier quoter must not be null");
+            return this;
         }
 
         public Builder template(String template) {
@@ -172,7 +203,7 @@ public record SqlFragment(
                         new IllegalArgumentException("Unknown entity '" + target + "' in SQL template"));
                 String physicalName = entity instanceof ModelMetadata m ? m.tableName() :
                         (entity instanceof ViewModelMetadata v ? v.viewName() : entity.name().toLowerCase());
-                return "\"" + physicalName + "\"";
+                return identifierQuoter.apply(physicalName);
             }
 
             if ("col".equalsIgnoreCase(type) || "column".equalsIgnoreCase(type)) {
@@ -197,7 +228,7 @@ public record SqlFragment(
                 FieldMetadata field = entity.findField(fieldName).orElseThrow(() ->
                         new IllegalArgumentException("Unknown field '" + fieldName + "' on entity '" + entityName + "'"));
 
-                return "\"" + field.dbColumnName() + "\"";
+                return identifierQuoter.apply(field.dbColumnName());
             }
 
             throw new IllegalArgumentException("Unsupported identifier type: " + type);

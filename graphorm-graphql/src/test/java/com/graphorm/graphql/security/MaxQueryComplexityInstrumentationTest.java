@@ -134,4 +134,27 @@ class MaxQueryComplexityInstrumentationTest {
         assertThat(result.getErrors().getFirst().getExtensions())
                 .containsEntry("errorCode", "GRAPHQL_COMPLEXITY_LIMIT_EXCEEDED");
     }
+
+    @Test
+    @DisplayName("Should unwrap NonNull/List before isLeaf and apply default list multiplier on unpaginated lists")
+    void shouldUnwrapNonNullAndMultiplyUnpaginatedLists() {
+        // Default calculator: scalar=1 (even for NonNull ID!, String!), relation=5, defaultListMultiplier=2
+        // students (unpaginated list): 5 + 2 * (id:1 + name:1 + department(relation: 5 + id:1 + name:1)) = 5 + 2 * 9 = 23 > 15
+        String unpaginatedQuery = """
+                query {
+                    students {
+                        id
+                        name
+                        department {
+                            id
+                            name
+                        }
+                    }
+                }
+                """;
+        ExecutionResult result = engine.execute(unpaginatedQuery);
+        assertThat(result.getErrors()).isNotEmpty();
+        assertThat(result.getErrors().getFirst().getExtensions())
+                .containsEntry("errorCode", "GRAPHQL_COMPLEXITY_LIMIT_EXCEEDED");
+    }
 }

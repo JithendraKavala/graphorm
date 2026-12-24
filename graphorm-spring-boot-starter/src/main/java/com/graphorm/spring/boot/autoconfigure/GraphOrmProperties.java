@@ -298,7 +298,7 @@ public class GraphOrmProperties {
 
     public static class SecurityProperties {
         private boolean depthLimitEnabled = true;
-        private int maxQueryDepth = 15;
+        private int maxQueryDepth = 8;
         private boolean complexityLimitEnabled = true;
         private int maxQueryComplexity = 200;
         private boolean fieldAuthorizationEnabled = true;

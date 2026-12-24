@@ -17,13 +17,46 @@ import {
   Terminal as TerminalIcon,
   Copy,
   Check,
+  ShieldAlert,
+  Globe,
+  ScrollText,
+  Split,
+  Fingerprint,
+  ShieldCheck,
+  FileCode,
+  Activity,
 } from 'lucide-react';
 import { api } from '../../services/api';
-import { Connection, Student, AuditLog, StudentDashboard, AcademicRole, ROLE_PROFILES } from '../../types/graphorm';
+import {
+  Connection,
+  Student,
+  AuditLog,
+  StudentDashboard,
+  AcademicRole,
+  ROLE_PROFILES,
+  SupportedDialect,
+  MigrationPlan,
+  ChunkingSimulation,
+  InjectedFieldSimulation,
+  StreamingSimulation,
+} from '../../types/graphorm';
 
 export const LiveFeatureShowcase: React.FC = () => {
   const [activeSection, setActiveSection] = useState<
-    'relay' | 'optimistic' | 'upsert' | 'batch' | 'realtime' | 'tenant' | 'cache' | 'rbac'
+    | 'relay'
+    | 'optimistic'
+    | 'upsert'
+    | 'batch'
+    | 'realtime'
+    | 'tenant'
+    | 'cache'
+    | 'rbac'
+    | 'dos'
+    | 'dialect'
+    | 'migration'
+    | 'chunking'
+    | 'injected'
+    | 'streaming'
   >('relay');
 
   // 1. Relay Pagination State
@@ -82,6 +115,52 @@ export const LiveFeatureShowcase: React.FC = () => {
   const [rbacRole, setRbacRole] = useState<AcademicRole>('ADMIN');
   const [rbacResponse, setRbacResponse] = useState<any>(null);
 
+  // 9. DoS Defense State
+  const [dosType, setDosType] = useState<'depth' | 'complexity'>('depth');
+  const [dosResult, setDosResult] = useState<{
+    type: 'depth' | 'complexity';
+    exception: string;
+    message: string;
+    maxLimit: number;
+    actualMetric: number;
+    rawResponse: any;
+    sqlQueriesDispatched: number;
+  } | null>(null);
+  const [loadingDos, setLoadingDos] = useState(false);
+
+  // 10. Multi-Dialect State
+  const [selectedDialect, setSelectedDialect] = useState<SupportedDialect>('POSTGRESQL');
+  const [selectedErrorScenario, setSelectedErrorScenario] = useState<
+    'DUPLICATE_KEY' | 'FOREIGN_KEY' | 'CHECK_CONSTRAINT'
+  >('DUPLICATE_KEY');
+
+  // 11. Migration Diff State
+  const [migrationPlan] = useState<MigrationPlan>(() => api.getMigrationPlan());
+  const [appliedMigrationSteps, setAppliedMigrationSteps] = useState<number>(0);
+  const [migrationStatus, setMigrationStatus] = useState<string | null>(null);
+
+  // 12. Parameter Chunking State
+  const [chunkParamCount, setChunkParamCount] = useState<number>(2500);
+  const [chunkSimulation, setChunkSimulation] = useState<ChunkingSimulation>(() =>
+    api.simulateParameterChunking(2500)
+  );
+
+  // 14. Result Streaming & Cursor<T> State
+  const [streamRowCount, setStreamRowCount] = useState<number>(100000);
+  const [streamBatchSize, setStreamBatchSize] = useState<number>(500);
+  const [streamingSim, setStreamingSim] = useState<StreamingSimulation>(() =>
+    api.simulateStreamingExecution(100000, 500)
+  );
+
+  // 13. Backend Injected Columns State
+  const [simulateTamper, setSimulateTamper] = useState<boolean>(true);
+  const [injectedSimulations, setInjectedSimulations] = useState<InjectedFieldSimulation[]>(() =>
+    api.simulateInjectedMutation({
+      tenantId: 'malicious-override-tenant-666',
+      createdById: 'spoofed_admin',
+    })
+  );
+
   // Copy helper
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const handleCopy = (text: string, key: string) => {
@@ -92,28 +171,32 @@ export const LiveFeatureShowcase: React.FC = () => {
 
   // Initial load
   useEffect(() => {
-    fetchRelayPage(3, undefined);
-    loadInitialStudent();
-    fetchTenantLogs('tenant-main');
+    void fetchRelayPage(3, undefined).catch(() => {});
+    void loadInitialStudent().catch(() => {});
+    void fetchTenantLogs('tenant-main').catch(() => {});
   }, []);
 
   const loadInitialStudent = async () => {
-    const list = await api.getStudents();
-    if (list.length > 0) {
-      setSelectedStudent(list[0]);
-      setStudentVersionInput(list[0].version ?? 1);
-    } else {
-      const fallback: Student = {
-        id: 1,
-        name: 'Grace Hopper',
-        email: 'hopper@student.edu',
-        gpa: 3.95,
-        version: 1,
-        departmentId: 1,
-      };
-      setSelectedStudent(fallback);
-      setStudentVersionInput(1);
+    try {
+      const list = await api.getStudents();
+      if (list.length > 0) {
+        setSelectedStudent(list[0]);
+        setStudentVersionInput(list[0].version ?? 1);
+        return;
+      }
+    } catch {
+      // Fall back to deterministic seed record
     }
+    const fallback: Student = {
+      id: 1,
+      name: 'Grace Hopper',
+      email: 'hopper@student.edu',
+      gpa: 3.95,
+      version: 1,
+      departmentId: 1,
+    };
+    setSelectedStudent(fallback);
+    setStudentVersionInput(1);
   };
 
   // 1. Relay Pagination Handlers
@@ -123,6 +206,8 @@ export const LiveFeatureShowcase: React.FC = () => {
       const res = await api.getStudentsConnection(first, after);
       setConnectionData(res);
       setCurrentCursor(after);
+    } catch {
+      // Preserve last valid connection state
     } finally {
       setLoadingRelay(false);
     }
@@ -131,14 +216,14 @@ export const LiveFeatureShowcase: React.FC = () => {
   const handleNextRelayPage = () => {
     if (!connectionData?.pageInfo.endCursor) return;
     setCursorHistory((prev) => [...prev, currentCursor || '']);
-    fetchRelayPage(pageSize, connectionData.pageInfo.endCursor);
+    void fetchRelayPage(pageSize, connectionData.pageInfo.endCursor);
   };
 
   const handlePrevRelayPage = () => {
     if (cursorHistory.length === 0) return;
     const prevCursor = cursorHistory[cursorHistory.length - 1];
     setCursorHistory((prev) => prev.slice(0, -1));
-    fetchRelayPage(pageSize, prevCursor || undefined);
+    void fetchRelayPage(pageSize, prevCursor || undefined);
   };
 
   // 2. Optimistic Locking Handlers
@@ -196,8 +281,8 @@ export const LiveFeatureShowcase: React.FC = () => {
         timestamp: new Date().toISOString(),
         status: 409,
         error: 'Conflict',
-        exception: 'org.graphorm.core.exception.OptimisticLockException',
-        message: `Row was updated or deleted by another transaction (or unsaved-value mapping was incorrect): [org.graphorm.domain.Student#${selectedStudent.id}, currentVersion=${bumpedVersion}, attemptedVersion=${currentVer}]`,
+        exception: 'com.graphorm.core.exception.OptimisticLockException',
+        message: `Row was updated or deleted by another transaction (or unsaved-value mapping was incorrect): [com.graphorm.example.dashboard.model.Student#${selectedStudent.id}, currentVersion=${bumpedVersion}, attemptedVersion=${currentVer}]`,
         path: `/api/university/students/${selectedStudent.id}`,
       };
 
@@ -206,7 +291,7 @@ export const LiveFeatureShowcase: React.FC = () => {
         isConflict: true,
         status: 409,
         error: 'Conflict',
-        exception: 'org.graphorm.core.exception.OptimisticLockException',
+        exception: 'com.graphorm.core.exception.OptimisticLockException',
         message: errorJson.message,
         responseBody: errorJson,
         trace: [
@@ -228,7 +313,7 @@ export const LiveFeatureShowcase: React.FC = () => {
         isConflict: true,
         status: 409,
         error: 'Conflict',
-        exception: 'org.graphorm.core.exception.OptimisticLockException',
+        exception: 'com.graphorm.core.exception.OptimisticLockException',
         message: err.message || 'OptimisticLockException: Concurrent update conflict detected.',
       });
     } finally {
@@ -277,6 +362,8 @@ export const LiveFeatureShowcase: React.FC = () => {
       const logs = await api.getAuditLogs(tenantId);
       setTenantLogs(logs);
       setSelectedTenant(tenantId);
+    } catch {
+      // Ignore transient offline error
     } finally {
       setLoadingTenant(false);
     }
@@ -291,6 +378,8 @@ export const LiveFeatureShowcase: React.FC = () => {
         details: `Operation audited under ${selectedTenant} partition`,
       });
       setTenantLogs((prev) => [created, ...prev]);
+    } catch {
+      // Ignore error
     } finally {
       setLoadingTenant(false);
     }
@@ -298,31 +387,43 @@ export const LiveFeatureShowcase: React.FC = () => {
 
   // 6. Cache Handlers
   const handleFetchCachedView = async () => {
-    const start = performance.now();
-    const dashboards = await api.getStudentDashboards();
-    const duration = Math.round(performance.now() - start);
-    setCachedDashboards(dashboards);
-    setCacheDuration(duration);
-    setIsCacheWarm(true);
+    try {
+      const start = performance.now();
+      const dashboards = await api.getStudentDashboards();
+      const duration = Math.round(performance.now() - start);
+      setCachedDashboards(dashboards);
+      setCacheDuration(duration);
+      setIsCacheWarm(true);
+    } catch {
+      // Ignore error
+    }
   };
 
   const handleInvalidateCache = async () => {
     if (!selectedStudent) return;
-    // Trigger mutation to cause tag invalidation
-    await api.updateStudent(selectedStudent.id, {
-      name: selectedStudent.name,
-      version: selectedStudent.version,
-    });
-    setIsCacheWarm(false);
-    setCacheDuration(null);
+    try {
+      // Trigger mutation to cause tag invalidation
+      await api.updateStudent(selectedStudent.id, {
+        name: selectedStudent.name,
+        version: selectedStudent.version,
+      });
+      setIsCacheWarm(false);
+      setCacheDuration(null);
+    } catch {
+      // Ignore error
+    }
   };
 
   // 7. RBAC Handlers
   const handleTestRbac = async (role: AcademicRole) => {
     setRbacRole(role);
     api.setRole(role);
-    const res = await api.executeAuthViolationTest();
-    setRbacResponse(res.response);
+    try {
+      const res = await api.executeAuthViolationTest();
+      setRbacResponse(res.response);
+    } catch {
+      // Ignore error
+    }
   };
 
   // 8. Live Events simulation
@@ -338,6 +439,94 @@ export const LiveFeatureShowcase: React.FC = () => {
     };
     api.triggerShowcaseLiveEvent(evt);
     setLiveEvents((prev) => [evt, ...prev.slice(0, 9)]);
+  };
+
+  // 9. DoS Defense Handlers
+  const handleTestDepthLimit = async () => {
+    setLoadingDos(true);
+    setDosType('depth');
+    try {
+      const res = await api.executeDepthLimitTest();
+      setDosResult({
+        type: 'depth',
+        exception: 'com.graphorm.graphql.security.GraphOrmDepthExceededException',
+        message: res.response.errors?.[0]?.message || 'Query depth limit of 10 exceeded. Calculated depth: 11',
+        maxLimit: 10,
+        actualMetric: 11,
+        rawResponse: res.response,
+        sqlQueriesDispatched: 0,
+      });
+    } catch {
+      // Ignore error
+    } finally {
+      setLoadingDos(false);
+    }
+  };
+
+  // 10. Multi-Dialect Handlers
+  const dialectComparisons = api.getDialectComparisons();
+  const currentDialectComparison =
+    dialectComparisons.find((d) => d.dialect === selectedDialect) || dialectComparisons[0];
+  const currentErrorMappings = api.getDialectErrorMappings(selectedDialect);
+  const activeErrorMapping =
+    currentErrorMappings.find((m) => m.portableCategory === selectedErrorScenario) ||
+    currentErrorMappings[0];
+
+  // 11. Migration Diff Handlers
+  const handleApplyNextMigrationStep = () => {
+    if (appliedMigrationSteps < migrationPlan.operations.length) {
+      const nextStep = appliedMigrationSteps + 1;
+      setAppliedMigrationSteps(nextStep);
+      setMigrationStatus(
+        `Executed step ${nextStep}/${migrationPlan.operations.length}: ${
+          migrationPlan.operations[nextStep - 1].type
+        } on ${migrationPlan.operations[nextStep - 1].entity}`
+      );
+    }
+  };
+
+  const handleResetMigrationSteps = () => {
+    setAppliedMigrationSteps(0);
+    setMigrationStatus(null);
+  };
+
+  // 12. Chunking Handlers
+  const handleUpdateChunkParamCount = (count: number) => {
+    setChunkParamCount(count);
+    setChunkSimulation(api.simulateParameterChunking(count));
+  };
+
+  // 13. Injected Columns Handlers
+  const handleToggleTamper = (tamper: boolean) => {
+    setSimulateTamper(tamper);
+    setInjectedSimulations(
+      api.simulateInjectedMutation(
+        tamper
+          ? { tenantId: 'malicious-override-tenant-666', createdById: 'spoofed_admin' }
+          : {}
+      )
+    );
+  };
+
+  const handleTestComplexityLimit = async () => {
+    setLoadingDos(true);
+    setDosType('complexity');
+    try {
+      const res = await api.executeComplexityLimitTest();
+      setDosResult({
+        type: 'complexity',
+        exception: 'com.graphorm.graphql.security.GraphOrmComplexityExceededException',
+        message: res.response.errors?.[0]?.message || 'Query complexity limit of 150 exceeded. Calculated complexity: 250',
+        maxLimit: 150,
+        actualMetric: 250,
+        rawResponse: res.response,
+        sqlQueriesDispatched: 0,
+      });
+    } catch {
+      // Ignore error
+    } finally {
+      setLoadingDos(false);
+    }
   };
 
   return (
@@ -378,7 +567,7 @@ export const LiveFeatureShowcase: React.FC = () => {
       </div>
 
       {/* Feature Selector Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
         {[
           { id: 'relay', label: 'Relay Cursors', icon: Database, badge: 'P1' },
           { id: 'optimistic', label: '@version Locking', icon: Lock, badge: 'P2' },
@@ -387,7 +576,13 @@ export const LiveFeatureShowcase: React.FC = () => {
           { id: 'realtime', label: 'CDC & @@notify', icon: Radio, badge: 'Realtime' },
           { id: 'tenant', label: 'Multi-Tenant', icon: Building, badge: 'Isolation' },
           { id: 'cache', label: 'L2 @cached', icon: RefreshCw, badge: 'Eviction' },
+          { id: 'dialect', label: 'Multi-Dialect', icon: Globe, badge: 'Multi-DB' },
+          { id: 'migration', label: 'DDL Migrations', icon: ScrollText, badge: 'P0 Ledger' },
+          { id: 'chunking', label: 'Limit Chunking', icon: Split, badge: 'Driver Guard' },
+          { id: 'injected', label: 'Injected Columns', icon: Fingerprint, badge: 'Tamper Proof' },
+          { id: 'streaming', label: 'Cursor<T> Streaming', icon: Activity, badge: 'O(1) Memory' },
           { id: 'rbac', label: 'Security @auth', icon: Lock, badge: 'Field RBAC' },
+          { id: 'dos', label: 'DoS Defense', icon: ShieldAlert, badge: 'Security' },
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeSection === tab.id;
@@ -1245,6 +1440,789 @@ RETURNING *`}
                     Select a role profile to execute the field-level authorization test.
                   </div>
                 )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 9: DoS DEFENSE STUDIO (DEPTH & COMPLEXITY LIMITS) */}
+        {/* ========================================================================= */}
+        {activeSection === 'dos' && (
+          <div className="space-y-6">
+            <div className="border-b border-border pb-4">
+              <h3 className="text-lg font-bold text-text-primary flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-rose-400" />
+                DoS Defense Studio: Query Depth & Complexity Limits
+              </h3>
+              <p className="text-xs text-text-muted mt-1">
+                Protecting against Denial of Service attacks via GraphQL Java AST instrumentation.
+                GraphORM proactively evaluates maximum depth and field multiplier complexity,
+                aborting dangerous execution before SQL compilation with zero database queries dispatched.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Trigger Controls */}
+              <div className="space-y-4">
+                <div className="bg-canvas border border-border rounded-lg p-4 space-y-4">
+                  <div className="text-xs font-mono font-semibold text-text-muted uppercase">
+                    Select DoS Attack Simulation
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      onClick={handleTestDepthLimit}
+                      disabled={loadingDos}
+                      className={`p-3 rounded-lg border text-left transition-all ${
+                        dosType === 'depth' && dosResult
+                          ? 'bg-rose-950/30 border-rose-500/50 text-rose-300'
+                          : 'bg-surface border-border text-text-muted hover:border-rose-400 hover:text-text-primary'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold flex items-center gap-1.5 text-text-primary">
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                        Execute Deep Query
+                      </div>
+                      <div className="text-[11px] text-text-muted mt-1 font-mono">
+                        Depth 11 vs Max 10 limit
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={handleTestComplexityLimit}
+                      disabled={loadingDos}
+                      className={`p-3 rounded-lg border text-left transition-all ${
+                        dosType === 'complexity' && dosResult
+                          ? 'bg-amber-950/30 border-amber-500/50 text-amber-300'
+                          : 'bg-surface border-border text-text-muted hover:border-amber-400 hover:text-text-primary'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold flex items-center gap-1.5 text-text-primary">
+                        <Zap className="w-3.5 h-3.5 text-amber-400" />
+                        Execute High Complexity
+                      </div>
+                      <div className="text-[11px] text-text-muted mt-1 font-mono">
+                        Score 250 vs Max 150
+                      </div>
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="text-xs font-mono text-text-muted uppercase">
+                      Target GraphQL Document ({dosType === 'depth' ? 'Cyclic Nesting' : 'High Batch Multiplier'})
+                    </div>
+                    <pre className="p-3 rounded bg-canvas border border-border font-mono text-[11px] text-text-muted overflow-x-auto">
+{dosType === 'depth'
+  ? `query TriggerDepthLimitViolation {
+  students {
+    department {
+      students {
+        enrollments {
+          course {
+            department {
+              students { name }
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+  : `query TriggerComplexityLimitViolation {
+  students(first: 50) {
+    id
+    name
+    enrollments(first: 50) {
+      course {
+        title
+        department { name }
+      }
+    }
+  }
+}`}
+                    </pre>
+                  </div>
+                </div>
+              </div>
+
+              {/* Defense Result Pane */}
+              <div className="space-y-4">
+                <div className="text-xs font-mono text-text-muted uppercase">
+                  Defense Telemetry & AST Interceptor
+                </div>
+                {dosResult ? (
+                  <div className="bg-canvas border border-rose-500/30 rounded-lg p-5 space-y-4">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                        <span className="text-xs font-semibold text-text-primary">
+                          Attack Proactively Mitigated
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-950/40 text-rose-400 border border-rose-800/40">
+                        {dosResult.sqlQueriesDispatched} SQL Dispatched
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs font-mono">
+                      <div className="p-2.5 rounded bg-surface border border-border">
+                        <span className="text-text-muted text-[10px] block uppercase">Allowed Limit</span>
+                        <span className="text-base font-bold text-text-primary">{dosResult.maxLimit}</span>
+                      </div>
+                      <div className="p-2.5 rounded bg-rose-950/20 border border-rose-500/30">
+                        <span className="text-rose-400 text-[10px] block uppercase">Calculated Metric</span>
+                        <span className="text-base font-bold text-rose-400">{dosResult.actualMetric}</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] font-mono text-text-muted uppercase block">
+                        Thrown Exception
+                      </span>
+                      <div className="p-2.5 rounded bg-surface border border-border font-mono text-xs text-rose-300">
+                        {dosResult.exception}
+                      </div>
+                      <p className="text-[11px] text-text-muted">
+                        {dosResult.message}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-mono text-text-muted uppercase block">
+                        GraphQL Sanitized Error Payload
+                      </span>
+                      <pre className="p-3 rounded bg-surface border border-border font-mono text-[10px] text-rose-300 max-h-40 overflow-y-auto">
+                        {JSON.stringify(dosResult.rawResponse, null, 2)}
+                      </pre>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-canvas border border-border rounded-lg p-8 text-center text-xs text-text-muted flex flex-col items-center justify-center gap-2">
+                    <ShieldAlert className="w-8 h-8 text-text-muted/40" />
+                    <span>Click an attack simulation button on the left to verify GraphORM's depth & complexity protection.</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 10: MULTI-DIALECT SQL & ERROR TRANSLATION (PHASE 21) */}
+        {/* ========================================================================= */}
+        {activeSection === 'dialect' && (
+          <div className="space-y-6">
+            <div className="border-b border-border pb-4">
+              <h3 className="text-lg font-bold text-text-primary flex items-center gap-2">
+                <Globe className="w-5 h-5 text-accent" />
+                Multi-Dialect SQL Compilation & Error Translation (Phase 21)
+              </h3>
+              <p className="text-xs text-text-muted mt-1">
+                A single unified GraphORM query AST seamlessly targets PostgreSQL, MySQL 8+, and SQLite.
+                Disparate vendor error codes are normalized into strongly typed domain exceptions.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 bg-canvas border border-border rounded-lg p-4">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-mono text-text-muted uppercase">Active Target Dialect:</span>
+                {(['POSTGRESQL', 'MYSQL', 'SQLITE'] as SupportedDialect[]).map((d) => (
+                  <button
+                    key={d}
+                    onClick={() => setSelectedDialect(d)}
+                    className={`px-3 py-1.5 rounded text-xs font-mono font-semibold transition-all ${
+                      selectedDialect === d
+                        ? 'bg-accent text-accent-foreground shadow-sm'
+                        : 'bg-surface text-text-muted hover:text-text-primary hover:border-accent border border-border'
+                    }`}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 text-xs font-mono text-text-muted">
+                <span>Driver: <code className="text-accent">{currentDialectComparison.driver}</code></span>
+                <span className="px-1.5 py-0.5 rounded bg-surface border border-border">
+                  Quote: <code className="text-amber-300 font-bold">{currentDialectComparison.quoteChar}</code>
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Dialect SQL Preview */}
+              <div className="space-y-4">
+                <div className="bg-canvas border border-border rounded-lg p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-mono font-semibold text-text-muted uppercase">
+                      Dialect-Specific Upsert & Conflict Syntax
+                    </span>
+                    <button
+                      onClick={() => handleCopy(currentDialectComparison.upsertSql, 'upsert-sql')}
+                      className="p-1 rounded hover:bg-elevated text-text-muted hover:text-text-primary"
+                    >
+                      {copiedKey === 'upsert-sql' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <pre className="p-3 rounded bg-surface border border-border font-mono text-xs text-accent overflow-x-auto">
+                    {currentDialectComparison.upsertSql}
+                  </pre>
+                </div>
+
+                <div className="bg-canvas border border-border rounded-lg p-4 space-y-3">
+                  <span className="text-xs font-mono font-semibold text-text-muted uppercase">
+                    Select & Generated Key Resolution
+                  </span>
+                  <div className="space-y-2 font-mono text-xs">
+                    <div className="p-2.5 rounded bg-surface border border-border">
+                      <span className="text-[10px] text-text-muted block uppercase">Filtered Query:</span>
+                      <code className="text-text-primary">{currentDialectComparison.selectSql}</code>
+                    </div>
+                    <div className="p-2.5 rounded bg-surface border border-border">
+                      <span className="text-[10px] text-text-muted block uppercase">Last Insert ID Strategy:</span>
+                      <code className="text-purple-300">{currentDialectComparison.lastInsertIdSql}</code>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Error Translation Showcase */}
+              <div className="space-y-4">
+                <div className="bg-canvas border border-border rounded-lg p-4 space-y-3">
+                  <span className="text-xs font-mono font-semibold text-text-muted uppercase">
+                    Portable Database Error Translator
+                  </span>
+                  <p className="text-xs text-text-muted">
+                    Select a database error scenario to inspect how vendor-specific codes are translated into GraphORM portable exceptions:
+                  </p>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'DUPLICATE_KEY', label: 'Unique Conflict' },
+                      { id: 'FOREIGN_KEY', label: 'Foreign Key' },
+                      { id: 'CHECK_CONSTRAINT', label: 'Check Constraint' },
+                    ].map((item) => (
+                      <button
+                        key={item.id}
+                        onClick={() => setSelectedErrorScenario(item.id as any)}
+                        className={`p-2 rounded text-xs font-mono text-center transition-all ${
+                          selectedErrorScenario === item.id
+                            ? 'bg-rose-950/40 border border-rose-500 text-rose-300 font-semibold'
+                            : 'bg-surface border border-border text-text-muted hover:text-text-primary'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="p-4 rounded-lg bg-surface border border-border space-y-3 font-mono text-xs">
+                    <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                      <span className="text-text-muted text-[10px] uppercase">Vendor Error Code</span>
+                      <span className="px-2 py-0.5 rounded bg-rose-950/40 text-rose-400 border border-rose-800/40">
+                        {activeErrorMapping.rawErrorCode} {activeErrorMapping.rawSqlState && `(SQLSTATE ${activeErrorMapping.rawSqlState})`}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-text-muted text-[10px] uppercase block">Raw Database Error Message</span>
+                      <div className="p-2 rounded bg-canvas border border-border text-rose-300 text-[11px]">
+                        {activeErrorMapping.databaseMessage}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="text-text-muted text-[10px] uppercase block">GraphORM Portable Exception</span>
+                      <div className="p-2 rounded bg-emerald-950/30 border border-emerald-500/40 text-emerald-400 text-xs font-bold">
+                        {activeErrorMapping.graphormException}
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-text-muted font-sans">
+                      {activeErrorMapping.description}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 11: DDL MIGRATIONS & SCHEMA DIFF ENGINE (PHASE 17) */}
+        {/* ========================================================================= */}
+        {activeSection === 'migration' && (
+          <div className="space-y-6">
+            <div className="border-b border-border pb-4">
+              <h3 className="text-lg font-bold text-text-primary flex items-center gap-2">
+                <ScrollText className="w-5 h-5 text-accent" />
+                DDL Migrations Engine & Destructive Diff Detection (Phase 17)
+              </h3>
+              <p className="text-xs text-text-muted mt-1">
+                Compares live database catalogs against schema definitions, calculates SHA-256 ledger checksums,
+                enforces concurrency with advisory locks, and proactively flags destructive operations.
+              </p>
+            </div>
+
+            {/* Migration Metadata Bar */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3 rounded-lg bg-canvas border border-border">
+                <span className="text-[10px] font-mono text-text-muted block uppercase">Plan Version</span>
+                <span className="text-xs font-mono font-semibold text-text-primary truncate block" title={migrationPlan.version}>
+                  {migrationPlan.version}
+                </span>
+              </div>
+              <div className="p-3 rounded-lg bg-canvas border border-border">
+                <span className="text-[10px] font-mono text-text-muted block uppercase">SHA-256 Checksum</span>
+                <span className="text-xs font-mono text-accent truncate block" title={migrationPlan.checksum}>
+                  {migrationPlan.checksum.substring(0, 20)}...
+                </span>
+              </div>
+              <div className="p-3 rounded-lg bg-canvas border border-border">
+                <span className="text-[10px] font-mono text-text-muted block uppercase">Advisory Concurrency Lock</span>
+                <span className="text-xs font-mono text-purple-400 truncate block">
+                  pg_advisory_lock(hashtext(...))
+                </span>
+              </div>
+            </div>
+
+            {/* Destructive Warning */}
+            {migrationPlan.hasDestructiveChanges && (
+              <div className="p-4 rounded-lg bg-rose-950/20 border border-rose-500/40 flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <h4 className="text-xs font-bold text-rose-300">
+                    Destructive Schema Change Detected
+                  </h4>
+                  <p className="text-xs text-rose-200/80">
+                    Operation 4 drops column <code className="font-mono bg-rose-950/60 px-1 py-0.5 rounded text-rose-300">legacy_rank</code> on table <code className="font-mono bg-rose-950/60 px-1 py-0.5 rounded text-rose-300">students</code>.
+                    GraphORM CLI requires <code className="font-mono bg-rose-950/60 px-1 py-0.5 rounded text-rose-300">--allow-destructive</code> to execute this change without aborting.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Interactive Step Runner */}
+            <div className="flex items-center justify-between bg-canvas border border-border rounded-lg p-4">
+              <div className="space-y-1">
+                <span className="text-xs font-mono font-semibold text-text-primary">
+                  Interactive Migration Stepper ({appliedMigrationSteps}/{migrationPlan.operations.length} Executed)
+                </span>
+                {migrationStatus && (
+                  <p className="text-xs text-accent font-mono">{migrationStatus}</p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleApplyNextMigrationStep}
+                  disabled={appliedMigrationSteps >= migrationPlan.operations.length}
+                  className="px-3 py-1.5 rounded bg-accent text-accent-foreground text-xs font-semibold disabled:opacity-50 transition-all flex items-center gap-1.5"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Apply Step {appliedMigrationSteps + 1}
+                </button>
+                <button
+                  onClick={handleResetMigrationSteps}
+                  className="px-3 py-1.5 rounded bg-surface border border-border text-text-muted hover:text-text-primary text-xs font-mono transition-all"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+
+            {/* Operations List */}
+            <div className="space-y-3">
+              {migrationPlan.operations.map((op, idx) => {
+                const isApplied = idx < appliedMigrationSteps;
+                return (
+                  <div
+                    key={op.id}
+                    className={`p-4 rounded-lg border transition-all ${
+                      isApplied
+                        ? 'bg-emerald-950/10 border-emerald-500/30'
+                        : op.isDestructive
+                        ? 'bg-rose-950/10 border-rose-500/30'
+                        : 'bg-canvas border-border'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono px-2 py-0.5 rounded bg-elevated text-text-muted">
+                          #{op.order}
+                        </span>
+                        <span className="text-xs font-bold text-text-primary font-mono">{op.type}</span>
+                        <span className="text-xs text-text-muted">on {op.entity}</span>
+                        {op.isDestructive && (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-950/40 text-rose-400 border border-rose-800/40">
+                            DESTRUCTIVE
+                          </span>
+                        )}
+                      </div>
+                      <span className={`text-xs font-mono ${isApplied ? 'text-emerald-400' : 'text-text-muted'}`}>
+                        {isApplied ? '✓ COMMITTED' : 'PENDING'}
+                      </span>
+                    </div>
+
+                    <pre className="p-3 rounded bg-surface border border-border font-mono text-xs text-text-primary overflow-x-auto">
+                      {op.sql}
+                    </pre>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 12: TRANSPARENT PARAMETER LIMIT CHUNKING (PHASE 19.8) */}
+        {/* ========================================================================= */}
+        {activeSection === 'chunking' && (
+          <div className="space-y-6">
+            <div className="border-b border-border pb-4">
+              <h3 className="text-lg font-bold text-text-primary flex items-center gap-2">
+                <Split className="w-5 h-5 text-accent" />
+                Transparent SQL Parameter-Limit Chunking (Phase 19.8)
+              </h3>
+              <p className="text-xs text-text-muted mt-1">
+                Safeguards against database driver parameter overflow limits (PostgreSQL 65,535 and SQLite 999).
+                Massive IN-lists are automatically split into compound parameterized chunks without requiring developer intervention.
+              </p>
+            </div>
+
+            {/* Slider Control */}
+            <div className="bg-canvas border border-border rounded-lg p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-xs font-mono font-semibold text-text-primary">
+                    Simulate Large Key Lookup (WHERE id IN (...))
+                  </span>
+                  <p className="text-xs text-text-muted mt-0.5">
+                    Adjust the parameter count to see GraphORM dynamically partition the query predicate.
+                  </p>
+                </div>
+                <span className="text-base font-mono font-bold text-accent">
+                  {chunkParamCount.toLocaleString()} IDs
+                </span>
+              </div>
+
+              <input
+                type="range"
+                min={100}
+                max={5000}
+                step={100}
+                value={chunkParamCount}
+                onChange={(e) => handleUpdateChunkParamCount(Number(e.target.value))}
+                className="w-full accent-accent cursor-pointer"
+              />
+
+              <div className="grid grid-cols-3 gap-3 font-mono text-xs">
+                <div className="p-3 rounded bg-surface border border-border">
+                  <span className="text-text-muted text-[10px] block uppercase">Total Parameters</span>
+                  <span className="text-sm font-bold text-text-primary">{chunkSimulation.totalParameters}</span>
+                </div>
+                <div className="p-3 rounded bg-surface border border-border">
+                  <span className="text-text-muted text-[10px] block uppercase">Max Chunk Size</span>
+                  <span className="text-sm font-bold text-text-primary">{chunkSimulation.maxChunkSize}</span>
+                </div>
+                <div className="p-3 rounded bg-surface border border-border">
+                  <span className="text-text-muted text-[10px] block uppercase">Generated Chunks</span>
+                  <span className="text-sm font-bold text-accent">{chunkSimulation.chunkCount} Partitions</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Chunks Visualization */}
+            <div className="space-y-3">
+              <span className="text-xs font-mono font-semibold text-text-muted uppercase">
+                Partitioned SQL Chunks Tree
+              </span>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {chunkSimulation.chunks.map((chk) => (
+                  <div key={chk.chunkIndex} className="p-4 rounded-lg bg-canvas border border-border space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-mono font-bold text-text-primary">
+                        Chunk #{chk.chunkIndex}
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
+                        {chk.parameterCount} params
+                      </span>
+                    </div>
+                    <code className="text-[11px] font-mono text-text-muted block break-all">
+                      {chk.sqlFragment}
+                    </code>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-1">
+                <span className="text-xs font-mono font-semibold text-text-muted uppercase">
+                  Compiled Parameterized SQL Predicate
+                </span>
+                <pre className="p-3 rounded bg-canvas border border-border font-mono text-xs text-text-primary overflow-x-auto">
+                  {chunkSimulation.compiledWhereSql}
+                </pre>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 13: BACKEND-INJECTED COLUMNS & TAMPER PREVENTION (PHASE 15.8) */}
+        {/* ========================================================================= */}
+        {activeSection === 'injected' && (
+          <div className="space-y-6">
+            <div className="border-b border-border pb-4">
+              <h3 className="text-lg font-bold text-text-primary flex items-center gap-2">
+                <Fingerprint className="w-5 h-5 text-accent" />
+                Backend-Injected Columns & Tamper Prevention (@injected) (Phase 15.8)
+              </h3>
+              <p className="text-xs text-text-muted mt-1">
+                Columns marked with <code className="text-accent font-mono">@injected(from: "...")</code> are stripped from GraphQL
+                Create/Update input types and securely hydrated from security context or trusted JWT claims on the server.
+              </p>
+            </div>
+
+            {/* Tamper Simulation Toggle */}
+            <div className="flex items-center justify-between bg-canvas border border-border rounded-lg p-4">
+              <div className="space-y-1">
+                <span className="text-xs font-mono font-semibold text-text-primary">
+                  Client Request Security Test
+                </span>
+                <p className="text-xs text-text-muted">
+                  Toggle client-side payload tampering to observe GraphORM intercepting and neutralizing unauthorized parameter overrides.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleToggleTamper(!simulateTamper)}
+                  className={`px-3 py-1.5 rounded text-xs font-mono font-semibold transition-all ${
+                    simulateTamper
+                      ? 'bg-rose-950/40 text-rose-300 border border-rose-500/50'
+                      : 'bg-surface text-text-muted border border-border'
+                  }`}
+                >
+                  {simulateTamper ? '⚠️ Tampering Active in Payload' : '✓ Clean Client Request'}
+                </button>
+              </div>
+            </div>
+
+            {/* Injected Fields Breakdown Table */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs font-mono border-collapse">
+                <thead>
+                  <tr className="border-b border-border bg-canvas text-text-muted">
+                    <th className="p-3">Field</th>
+                    <th className="p-3">Directive Rule</th>
+                    <th className="p-3">Client Provided</th>
+                    <th className="p-3">Input Sanitization</th>
+                    <th className="p-3">Server Hydrated</th>
+                    <th className="p-3">Security Verdict</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {injectedSimulations.map((item) => (
+                    <tr key={item.fieldName} className="hover:bg-canvas/50">
+                      <td className="p-3 font-bold text-text-primary">{item.fieldName}</td>
+                      <td className="p-3 text-accent text-[11px]">{item.injectedFrom}</td>
+                      <td className="p-3">
+                        <span className={item.isTampered ? 'text-rose-400 font-bold' : 'text-text-muted'}>
+                          {String(item.clientSuppliedValue)}
+                        </span>
+                      </td>
+                      <td className="p-3 text-text-muted text-[11px]">{String(item.sanitizedInputValue)}</td>
+                      <td className="p-3 text-emerald-400 font-semibold">{String(item.persistedValue)}</td>
+                      <td className="p-3">
+                        {item.isTampered ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-950/40 text-rose-400 border border-rose-800/40 text-[10px]">
+                            <ShieldAlert className="w-3 h-3" />
+                            Tamper Neutralized
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/40 text-emerald-400 border border-emerald-800/40 text-[10px]">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Securely Hydrated
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+{/* ========================================================================= */}
+        {/* TAB 14: MEMORY-BOUNDED RESULT STREAMING & CURSOR<T> */}
+        {/* ========================================================================= */}
+        {activeSection === 'streaming' && (
+          <div className="space-y-6">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-mono font-semibold px-2 py-0.5 rounded bg-blue-950/40 text-blue-400 border border-blue-800/40">
+                    Phase 19.8 Engine Primitive
+                  </span>
+                  <span className="text-xs font-mono text-text-muted">
+                    Statement.setFetchSize(500) • Cursor&lt;T&gt; Iterator
+                  </span>
+                </div>
+                <h3 className="text-lg font-bold text-text-primary mt-1">
+                  Memory-Bounded Result Streaming Studio
+                </h3>
+                <p className="text-xs text-text-muted mt-1 max-w-2xl leading-relaxed">
+                  Export millions of records without Java <code className="text-rose-400">OutOfMemoryError</code>. GraphORM streams rows over a persistent cursor with constant memory consumption, avoiding buffering entire tables into JVM heap.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    const sim = api.simulateStreamingExecution(streamRowCount, streamBatchSize);
+                    setStreamingSim(sim);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-mono font-semibold transition-all cursor-pointer shadow-sm"
+                >
+                  <Play className="w-3.5 h-3.5 fill-white" />
+                  <span>Execute Stream Benchmark</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Benchmark Controls & Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="p-4 rounded-xl bg-canvas border border-border space-y-2">
+                <div className="text-[11px] font-mono text-text-muted uppercase">Stream Rows Target</div>
+                <select
+                  value={streamRowCount}
+                  onChange={(e) => {
+                    const count = Number(e.target.value);
+                    setStreamRowCount(count);
+                    setStreamingSim(api.simulateStreamingExecution(count, streamBatchSize));
+                  }}
+                  className="w-full bg-surface border border-border text-text-primary rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                >
+                  <option value={10000}>10,000 Records</option>
+                  <option value={50000}>50,000 Records</option>
+                  <option value={100000}>100,000 Records</option>
+                  <option value={500000}>500,000 Records</option>
+                  <option value={1000000}>1,000,000 Records</option>
+                </select>
+              </div>
+
+              <div className="p-4 rounded-xl bg-canvas border border-border space-y-2">
+                <div className="text-[11px] font-mono text-text-muted uppercase">Fetch Buffer Size</div>
+                <select
+                  value={streamBatchSize}
+                  onChange={(e) => {
+                    const batch = Number(e.target.value);
+                    setStreamBatchSize(batch);
+                    setStreamingSim(api.simulateStreamingExecution(streamRowCount, batch));
+                  }}
+                  className="w-full bg-surface border border-border text-text-primary rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                >
+                  <option value={100}>100 rows / batch</option>
+                  <option value={250}>250 rows / batch</option>
+                  <option value={500}>500 rows / batch</option>
+                  <option value={1000}>1,000 rows / batch</option>
+                </select>
+              </div>
+
+              <div className="p-4 rounded-xl bg-canvas border border-rose-800/40 space-y-1">
+                <div className="text-[11px] font-mono text-rose-400 uppercase">Standard List&lt;T&gt; Heap</div>
+                <div className="text-xl font-bold font-mono text-rose-300">
+                  {streamingSim.standardMemoryPeakMb} MB (O(N))
+                </div>
+                <div className="text-[10px] text-text-muted">High GC pauses &amp; Heap exhaustion risk</div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-canvas border border-emerald-800/40 space-y-1">
+                <div className="text-[11px] font-mono text-emerald-400 uppercase">GraphORM Cursor&lt;T&gt;</div>
+                <div className="text-xl font-bold font-mono text-emerald-300">
+                  {streamingSim.streamingMemoryConstantMb} MB (O(1))
+                </div>
+                <div className="text-[10px] text-emerald-400 font-semibold">Constant heap footprint</div>
+              </div>
+            </div>
+
+            {/* Java Client Snippet vs PostgreSQL Cursor execution */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 font-mono text-xs">
+              <div className="rounded-lg bg-canvas border border-border overflow-hidden">
+                <div className="bg-surface px-4 py-2 border-b border-border flex items-center justify-between text-text-primary">
+                  <span className="font-semibold">Type-Safe Java 21 Streaming API</span>
+                  <span className="text-[10px] text-accent">AutoCloseable</span>
+                </div>
+                <pre className="p-4 text-slate-200 overflow-x-auto whitespace-pre-wrap leading-relaxed">
+{`// Memory-bounded streaming via JDBC forward-only cursor
+try (Cursor<StudentRecord> stream = client.student()
+    .where(s -> s.departmentId().isNotNull())
+    .stream(500)) { // Statement.setFetchSize(500)
+    
+    stream.forEach(student -> {
+        csvWriter.writeRecord(student.id(), student.name(), student.email());
+    });
+}
+// Zero in-memory buffer build-up; connection returned to pool`}
+                </pre>
+              </div>
+
+              <div className="rounded-lg bg-canvas border border-border overflow-hidden">
+                <div className="bg-surface px-4 py-2 border-b border-border flex items-center justify-between text-text-primary">
+                  <span className="font-semibold">PostgreSQL Forward Cursor Protocol</span>
+                  <span className="text-[10px] text-emerald-400">Auto-Paged</span>
+                </div>
+                <pre className="p-4 text-emerald-300 overflow-x-auto whitespace-pre-wrap leading-relaxed">
+{`-- GraphORM JDBC Dialect Cursor Initialization:
+BEGIN;
+DECLARE c_students NO SCROLL CURSOR WITHOUT HOLD FOR
+  SELECT "id", "name", "email", "gpa"
+  FROM "students"
+  WHERE "department_id" IS NOT NULL;
+
+-- Iterative Batch Fetching:
+FETCH FORWARD 500 FROM c_students;
+-- Repeated until empty; then automatically:
+CLOSE c_students;
+COMMIT;`}
+                </pre>
+              </div>
+            </div>
+
+            {/* Batch Iteration Progress Table */}
+            <div className="space-y-2">
+              <div className="text-xs font-mono text-text-muted flex items-center justify-between">
+                <span>First 5 Chunk Batches Execution Trace ({streamingSim.totalBatches.toLocaleString()} total batches)</span>
+                <span className="text-emerald-400 font-semibold">Throughput: {streamingSim.throughputRowsPerSec.toLocaleString()} rows/sec</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs font-mono border-collapse">
+                  <thead>
+                    <tr className="border-b border-border bg-canvas text-text-muted">
+                      <th className="p-3">Batch #</th>
+                      <th className="p-3">Rows Fetched</th>
+                      <th className="p-3">Standard Memory Heap</th>
+                      <th className="p-3">GraphORM Cursor Heap</th>
+                      <th className="p-3">Memory Reduction</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {streamingSim.batches.map((batch) => (
+                      <tr key={batch.batchIndex} className="hover:bg-canvas/50">
+                        <td className="p-3 font-bold text-text-primary">Batch {batch.batchIndex}</td>
+                        <td className="p-3 text-text-primary">{batch.rowsInBatch} rows</td>
+                        <td className="p-3 text-rose-400 font-semibold">{batch.bufferedMemoryMb} MB</td>
+                        <td className="p-3 text-emerald-400 font-semibold">{batch.streamingMemoryMb} MB</td>
+                        <td className="p-3 text-accent font-bold">
+                          {batch.bufferedMemoryMb > 0
+                            ? `-${Math.round((1 - batch.streamingMemoryMb / Math.max(batch.bufferedMemoryMb, 1)) * 100)}%`
+                            : '0%'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>

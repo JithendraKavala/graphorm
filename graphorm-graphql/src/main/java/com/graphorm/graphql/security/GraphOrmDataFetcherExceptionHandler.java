@@ -1,8 +1,15 @@
 package com.graphorm.graphql.security;
 
 import com.graphorm.core.exception.AccessDeniedException;
+import com.graphorm.core.exception.CheckConstraintViolationException;
+import com.graphorm.core.exception.ConcurrencyFailureException;
+import com.graphorm.core.exception.DataAccessException;
+import com.graphorm.core.exception.DataIntegrityViolationException;
+import com.graphorm.core.exception.DuplicateKeyException;
 import com.graphorm.core.exception.EntityNotFoundException;
+import com.graphorm.core.exception.ForeignKeyViolationException;
 import com.graphorm.core.exception.GraphOrmException;
+import com.graphorm.core.exception.OptimisticLockException;
 import com.graphorm.core.exception.ReadOnlyViewException;
 import com.graphorm.core.exception.TenantContextMissingException;
 import graphql.ErrorType;
@@ -16,9 +23,12 @@ import graphql.language.SourceLocation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.InvocationTargetException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 
 /**
  * Sanitizing DataFetcher exception handler masking raw database errors, table names,
@@ -123,10 +133,12 @@ public class GraphOrmDataFetcherExceptionHandler implements DataFetcherException
             );
         }
 
-        // 6. Invalid Input Argument
+        // 6. Invalid Input Argument (sanitize raw internal details)
         if (root instanceof IllegalArgumentException iae) {
+            log.warn("Invalid argument during GraphQL execution at path {}: {}",
+                    path != null ? path.toString() : "[unknown]", iae.getMessage());
             return buildError(
-                    iae.getMessage(),
+                    "Invalid request argument",
                     "INVALID_ARGUMENT",
                     400,
                     "BAD_REQUEST",
@@ -135,10 +147,98 @@ public class GraphOrmDataFetcherExceptionHandler implements DataFetcherException
             );
         }
 
-        // 7. General GraphORM Domain Exception with existing errorCode
-        if (root instanceof GraphOrmException goe && goe.hasErrorCode()) {
+        // 7. DataAccessException hierarchy (NEVER leak raw DB error messages or SQL)
+        if (root instanceof DuplicateKeyException dke) {
+            log.warn("Duplicate key violation at path {}: {}",
+                    path != null ? path.toString() : "[unknown]", dke.getMessage());
             return buildError(
-                    goe.getMessage(),
+                    "A record with the same unique key already exists",
+                    "DUPLICATE_KEY",
+                    409,
+                    "CONFLICT",
+                    location,
+                    path
+            );
+        }
+        if (root instanceof ForeignKeyViolationException fkve) {
+            log.warn("Foreign key violation at path {}: {}",
+                    path != null ? path.toString() : "[unknown]", fkve.getMessage());
+            return buildError(
+                    "Referenced record constraint violation",
+                    "FOREIGN_KEY_VIOLATION",
+                    400,
+                    "BAD_REQUEST",
+                    location,
+                    path
+            );
+        }
+        if (root instanceof CheckConstraintViolationException ccve) {
+            log.warn("Check constraint violation at path {}: {}",
+                    path != null ? path.toString() : "[unknown]", ccve.getMessage());
+            return buildError(
+                    "Data validation constraint violation",
+                    "CHECK_CONSTRAINT_VIOLATION",
+                    400,
+                    "BAD_REQUEST",
+                    location,
+                    path
+            );
+        }
+        if (root instanceof OptimisticLockException ole) {
+            log.warn("Optimistic lock conflict at path {}: {}",
+                    path != null ? path.toString() : "[unknown]", ole.getMessage());
+            return buildError(
+                    "Concurrent modification conflict detected; please retry",
+                    "OPTIMISTIC_LOCK_CONFLICT",
+                    409,
+                    "CONFLICT",
+                    location,
+                    path
+            );
+        }
+        if (root instanceof DataIntegrityViolationException dive) {
+            log.warn("Data integrity violation at path {}: {}",
+                    path != null ? path.toString() : "[unknown]", dive.getMessage());
+            return buildError(
+                    "Data integrity constraint violation",
+                    "DATA_INTEGRITY_VIOLATION",
+                    400,
+                    "BAD_REQUEST",
+                    location,
+                    path
+            );
+        }
+        if (root instanceof ConcurrencyFailureException cfe) {
+            log.warn("Database concurrency conflict at path {}: {}",
+                    path != null ? path.toString() : "[unknown]", cfe.getMessage());
+            return buildError(
+                    "A concurrency conflict occurred; please retry",
+                    "CONCURRENCY_FAILURE",
+                    409,
+                    "CONFLICT",
+                    location,
+                    path
+            );
+        }
+        if (root instanceof DataAccessException dae) {
+            log.error("Database access error during GraphQL execution at path {}: {}",
+                    path != null ? path.toString() : "[unknown]", dae.getMessage(), dae);
+            return buildError(
+                    "An internal database error occurred while processing the request",
+                    "INTERNAL_ERROR",
+                    500,
+                    "INTERNAL_ERROR",
+                    location,
+                    path
+            );
+        }
+
+        // 8. General GraphORM Domain Exception with existing errorCode (avoid leaking raw internals)
+        if (root instanceof GraphOrmException goe && goe.hasErrorCode()) {
+            log.warn("GraphORM domain error [{}] at path {}: {}",
+                    goe.getErrorCode(), path != null ? path.toString() : "[unknown]", goe.getMessage());
+            return buildError(
+                    "Request could not be processed",
                     goe.getErrorCode(),
                     400,
                     "BAD_REQUEST",
@@ -147,7 +247,7 @@ public class GraphOrmDataFetcherExceptionHandler implements DataFetcherException
             );
         }
 
-        // 8. Raw Database or Internal Server Error (Mask details!)
+        // 9. Raw Database or Internal Server Error (Mask details!)
         log.error("Internal database or runtime error during GraphQL execution at path {}: {}",
                 path != null ? path.toString() : "[unknown]", root.getMessage(), root);
 
@@ -190,8 +290,28 @@ public class GraphOrmDataFetcherExceptionHandler implements DataFetcherException
     }
 
     private static Throwable unwrap(Throwable ex) {
+        if (ex == null) {
+            return null;
+        }
+        // First, search down the cause chain for a domain boundary exception without unwrapping past it
         Throwable current = ex;
-        while (current.getCause() != null && current.getCause() != current) {
+        while (current != null) {
+            if (current instanceof GraphOrmException || current instanceof IllegalArgumentException) {
+                return current;
+            }
+            Throwable cause = current.getCause();
+            if (cause == null || cause == current) {
+                break;
+            }
+            current = cause;
+        }
+
+        // Otherwise unwrap only async/reflection transport wrappers
+        current = ex;
+        while ((current instanceof CompletionException
+                || current instanceof ExecutionException
+                || current instanceof InvocationTargetException)
+                && current.getCause() != null && current.getCause() != current) {
             current = current.getCause();
         }
         return current;

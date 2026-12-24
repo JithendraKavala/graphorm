@@ -115,6 +115,21 @@ class GraphOrmClientTest {
         assertThatThrownBy(() -> client.delete("StudentDashboard", 1L))
                 .isInstanceOf(ReadOnlyViewException.class)
                 .hasMessageContaining("StudentDashboard");
+
+        ModelMetadata roModel = ModelMetadata.builder("AuditLog")
+                .tableName("audit_logs")
+                .readOnly(true)
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .build();
+        ModelRegistry roRegistry = ModelRegistry.builder().addModel(roModel).build();
+        GraphOrmClient roClient = GraphOrmClient.builder()
+                .registry(roRegistry)
+                .executor(executor)
+                .transactionManager(txManager)
+                .build();
+        assertThatThrownBy(() -> roClient.create("AuditLog", Map.of("id", 1L)))
+                .isInstanceOf(ReadOnlyViewException.class)
+                .hasMessageContaining("AuditLog");
     }
 
     @Test

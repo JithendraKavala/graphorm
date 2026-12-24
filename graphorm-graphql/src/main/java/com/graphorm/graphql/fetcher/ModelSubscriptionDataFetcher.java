@@ -9,12 +9,17 @@ import com.graphorm.core.exception.TenantContextMissingException;
 import com.graphorm.core.metadata.FieldMetadata;
 import com.graphorm.core.metadata.ModelMetadata;
 import com.graphorm.core.metadata.ModelRegistry;
+import com.graphorm.core.query.ProjectedColumn;
 import com.graphorm.core.query.SelectQuery;
 import com.graphorm.core.query.WherePredicate;
 import com.graphorm.core.tenant.TenantBypassContext;
 import com.graphorm.core.tenant.TenantContext;
+import com.graphorm.graphql.planner.AnalyzedSelectionSet;
+import com.graphorm.graphql.planner.SelectionSetAnalyzer;
+import com.graphorm.graphql.response.ResponseAssembler;
 import com.graphorm.graphql.security.FieldAuthorizer;
 import com.graphorm.graphql.security.FieldAuthorizerContext;
+import com.graphorm.graphql.security.SecurityPlannerInterceptor;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import org.reactivestreams.FlowAdapters;
@@ -22,6 +27,10 @@ import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -70,8 +79,8 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
     public Publisher<Object> get(DataFetchingEnvironment env) {
         log.debug("Subscribing to {}.{} with event type {}", model.name(), env.getField().getName(), eventType);
 
+        final FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
         if (model.hasAuthRoles()) {
-            FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
             if (!authorizer.isAuthorized(model.authRoles())) {
                 log.warn("Access denied to model '{}'. Required roles: {}, user roles: {}",
                         model.name(), model.authRoles(), authorizer.getCurrentRoles());
@@ -82,7 +91,17 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
             }
         }
 
-        String pkField = model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().getFirst();
+        final AnalyzedSelectionSet analyzed = SelectionSetAnalyzer.analyze(env, model, registry);
+        if (analyzed != null) {
+            SecurityPlannerInterceptor.verifySelectionAccess(model, analyzed, registry, authorizer);
+        }
+
+        final List<String> pkFieldNames = resolvePrimaryKeyFieldNames(model);
+        if (eventType == NotifyEventType.DELETE && !pkFieldNames.isEmpty()) {
+            SecurityPlannerInterceptor.verifyFieldAccess(model, pkFieldNames, authorizer);
+        }
+
+        String pkField = pkFieldNames.isEmpty() ? "id" : pkFieldNames.getFirst();
         FieldMetadata pkFieldMeta = model.findField(pkField).orElse(null);
 
         Object rawFilterId = null;
@@ -90,6 +109,9 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
             rawFilterId = env.getArgument(idArgumentName);
         } else if (env.containsArgument("id") && env.getArgument("id") != null) {
             rawFilterId = env.getArgument("id");
+        }
+        if (rawFilterId != null && !pkFieldNames.isEmpty()) {
+            SecurityPlannerInterceptor.verifyFieldAccess(model, pkFieldNames, authorizer);
         }
         final Object filterId = (rawFilterId != null && pkFieldMeta != null)
                 ? EntityRowNormalizer.coerceToFieldType(rawFilterId, pkFieldMeta)
@@ -122,7 +144,7 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
                                 return;
                             }
 
-                            Object mapped = resolveEventPayload(event, activeTenantId);
+                            Object mapped = resolveEventPayload(event, activeTenantId, analyzed, authorizer);
                             if (mapped == null) {
                                 subscription.request(1);
                                 return;
@@ -180,8 +202,17 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
         return true;
     }
 
-    private Object resolveEventPayload(EntityEvent event, String activeTenantId) {
+    private Object resolveEventPayload(
+            EntityEvent event,
+            String activeTenantId,
+            AnalyzedSelectionSet analyzed,
+            FieldAuthorizer authorizer
+    ) {
         if (eventType == NotifyEventType.DELETE) {
+            List<String> pkFieldNames = resolvePrimaryKeyFieldNames(model);
+            if (!pkFieldNames.isEmpty()) {
+                SecurityPlannerInterceptor.verifyFieldAccess(model, pkFieldNames, authorizer);
+            }
             return event.entityId();
         }
 
@@ -194,34 +225,86 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
                 where = where.and(WherePredicate.eq(model.tenantColumn(), activeTenantId));
             }
 
-            SelectQuery selectQuery = SelectQuery.from(model.tableName())
-                    .column("*")
-                    .where(where)
-                    .limit(1)
-                    .build();
+            List<ProjectedColumn> projectedColumns = resolveProjectedColumns(analyzed, authorizer);
+            if (!projectedColumns.isEmpty()) {
+                SelectQuery selectQuery = SelectQuery.from(model.tableName())
+                        .columns(projectedColumns)
+                        .where(where)
+                        .limit(1)
+                        .build();
 
-            try {
-                Optional<Map<String, Object>> entityRow;
-                if (model.isMultiTenant() && activeTenantId != null) {
-                    entityRow = TenantContext.supplyAsTenant(activeTenantId, () -> executionEngine.executeSelectOne(selectQuery));
-                } else {
-                    entityRow = executionEngine.executeSelectOne(selectQuery);
-                }
+                try {
+                    Optional<Map<String, Object>> entityRow;
+                    if (model.isMultiTenant() && activeTenantId != null) {
+                        entityRow = TenantContext.supplyAsTenant(activeTenantId, () -> executionEngine.executeSelectOne(selectQuery));
+                    } else {
+                        entityRow = executionEngine.executeSelectOne(selectQuery);
+                    }
 
-                if (entityRow.isPresent()) {
-                    return EntityRowNormalizer.normalize(entityRow.get(), model);
+                    if (entityRow.isPresent()) {
+                        Map<String, Object> normalized = EntityRowNormalizer.normalize(entityRow.get(), model);
+                        return filterAuthorizedPayload(normalized, analyzed, authorizer);
+                    }
+                } catch (Exception e) {
+                    log.warn("Failed to re-query entity {} with ID {}: {}. Falling back to event payload.",
+                            model.name(), event.entityId(), e.getMessage());
                 }
-            } catch (Exception e) {
-                log.warn("Failed to re-query entity {} with ID {}: {}. Falling back to event payload.",
-                        model.name(), event.entityId(), e.getMessage());
             }
         }
 
         if (event.payload() != null && !event.payload().isEmpty()) {
-            return EntityRowNormalizer.normalize(event.payload(), model);
+            Map<String, Object> normalized = EntityRowNormalizer.normalize(event.payload(), model);
+            return filterAuthorizedPayload(normalized, analyzed, authorizer);
         }
 
         return null;
+    }
+
+    private List<ProjectedColumn> resolveProjectedColumns(AnalyzedSelectionSet analyzed, FieldAuthorizer authorizer) {
+        if (analyzed != null) {
+            return SelectionSetAnalyzer.effectiveProjectedColumns(analyzed);
+        }
+        List<ProjectedColumn> cols = new ArrayList<>();
+        for (FieldMetadata field : model.fields()) {
+            if (field.isRelation() || field.isPrivate()) {
+                continue;
+            }
+            if (field.hasAuthRoles() && (authorizer == null || !authorizer.isAuthorized(field.authRoles()))) {
+                continue;
+            }
+            cols.add(ProjectedColumn.of(field.dbColumnName(), null));
+        }
+        return cols.isEmpty() ? List.of(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER) : cols;
+    }
+
+    private Map<String, Object> filterAuthorizedPayload(
+            Map<String, Object> normalized,
+            AnalyzedSelectionSet analyzed,
+            FieldAuthorizer authorizer
+    ) {
+        if (normalized == null) {
+            return null;
+        }
+        Map<String, Object> filtered = new LinkedHashMap<>(normalized);
+        filtered.remove(SelectionSetAnalyzer.EMPTY_PROJECTION_ALIAS);
+        for (FieldMetadata field : model.fields()) {
+            if (field.isPrivate() || (field.hasAuthRoles() && (authorizer == null || !authorizer.isAuthorized(field.authRoles())))) {
+                filtered.remove(field.name());
+                filtered.remove(field.dbColumnName());
+            }
+        }
+        java.util.Set<String> hidden = SelectionSetAnalyzer.hiddenFieldsToStrip(analyzed);
+        if (!hidden.isEmpty()) {
+            return ResponseAssembler.stripHidden(filtered, hidden);
+        }
+        return filtered;
+    }
+
+    private static List<String> resolvePrimaryKeyFieldNames(ModelMetadata model) {
+        if (!model.primaryKeyFields().isEmpty()) {
+            return model.primaryKeyFields();
+        }
+        return model.hasField("id") ? List.of("id") : List.of();
     }
 
     private String resolveActiveTenantId(DataFetchingEnvironment env) {

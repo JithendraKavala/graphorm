@@ -475,4 +475,37 @@ class JdbcExecutorTest {
                 }
         );
     }
+
+    @Test
+    @DisplayName("Should enforce read-only invariant via ModelRegistry on write operations")
+    void shouldRejectWritesToReadOnlyModelAndViewViaRegistry() {
+        var readOnlyModel = com.graphorm.core.metadata.ModelMetadata.builder("AuditLog")
+                .tableName("audit_logs")
+                .readOnly(true)
+                .addField(com.graphorm.core.metadata.FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .build();
+        var view = com.graphorm.core.metadata.ViewModelMetadata.builder("StatsView")
+                .viewName("v_stats")
+                .databaseBacked(true)
+                .addField(com.graphorm.core.metadata.FieldMetadata.builder("id", Long.class).primaryKey(true).build())
+                .build();
+        var registry = com.graphorm.core.metadata.ModelRegistry.builder()
+                .addModel(readOnlyModel)
+                .addViewModel(view)
+                .build();
+        executor.setModelRegistry(registry);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.executeUpdate(
+                InsertQuery.into("audit_logs").value("id", 1L).build()))
+                .isInstanceOf(com.graphorm.core.exception.ReadOnlyViewException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.executeUpdate(
+                UpdateQuery.table("audit_logs").set("id", 2L).where(WherePredicate.eq("id", 1L)).build()))
+                .isInstanceOf(com.graphorm.core.exception.ReadOnlyViewException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.executeUpdate(
+                DeleteQuery.from("v_stats").where(WherePredicate.eq("id", 1L)).build()))
+                .isInstanceOf(com.graphorm.core.exception.ReadOnlyViewException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> executor.executeBatchInsert(
+                com.graphorm.core.query.BatchInsertQuery.into("audit_logs").columns("id").addRow(1L).build()))
+                .isInstanceOf(com.graphorm.core.exception.ReadOnlyViewException.class);
+    }
 }

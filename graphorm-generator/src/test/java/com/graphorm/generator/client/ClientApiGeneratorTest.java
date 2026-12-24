@@ -75,4 +75,54 @@ class ClientApiGeneratorTest {
         assertThat(graphOrmClientClass.getMethod("student")).isNotNull();
         assertThat(graphOrmClientClass.getMethod("studentDashboard")).isNotNull();
     }
+
+    @Test
+    @DisplayName("Enforces @@readonly model invariant and supports Decimal/Date/Time/UUID and $ literals cleanly")
+    void shouldEnforceReadOnlyModelAndCompileAllBuiltInScalarTypes() throws Exception {
+        ModelMetadata ledgerView = ModelMetadata.builder("AuditEntry")
+                .tableName("audit_entries")
+                .readOnly(true)
+                .addField(FieldMetadata.builder("id").typeName("UUID").javaType(java.util.UUID.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("amount").typeName("Decimal").javaType(java.math.BigDecimal.class).build())
+                .addField(FieldMetadata.builder("postedDate").typeName("Date").javaType(java.time.LocalDate.class).build())
+                .addField(FieldMetadata.builder("postedTime").typeName("Time").javaType(java.time.LocalTime.class).build())
+                .addField(FieldMetadata.builder("tag").typeName("String").javaType(String.class).defaultValue("$price").build())
+                .build();
+
+        ModelMetadata invoice = ModelMetadata.builder("Invoice")
+                .tableName("invoices")
+                .addField(FieldMetadata.builder("id").typeName("UUID").javaType(java.util.UUID.class).primaryKey(true).build())
+                .addField(FieldMetadata.builder("total").typeName("Decimal").javaType(java.math.BigDecimal.class).build())
+                .addField(FieldMetadata.builder("dueDate").typeName("Date").javaType(java.time.LocalDate.class).build())
+                .build();
+
+        ModelRegistry registry = ModelRegistry.builder()
+                .addModel(ledgerView)
+                .addModel(invoice)
+                .build();
+
+        GeneratorConfig config = GeneratorConfig.of("com.graphorm.test.ro");
+        List<GeneratedSourceFile> files = CodeGeneratorEngine.create(config).generateAll(registry);
+
+        var result = InMemoryCompiler.compile(files);
+        result.assertCleanCompilation();
+
+        // No CreateInput/UpdateInput generated for @@readonly AuditEntry
+        assertThat(files).noneMatch(f -> f.className().equals("AuditEntryCreateInput") || f.className().equals("AuditEntryUpdateInput"));
+        assertThat(files).anyMatch(f -> f.className().equals("InvoiceCreateInput"));
+
+        Class<?> auditClientClass = result.loadClass("com.graphorm.test.ro.client.AuditEntryClient");
+        assertThat(ReadOnlyModelAccessor.class.isAssignableFrom(auditClientClass)).isTrue();
+        assertThat(ModelAccessor.class.isAssignableFrom(auditClientClass)).isFalse();
+        for (Method m : auditClientClass.getDeclaredMethods()) {
+            assertThat(m.getName()).doesNotContain("create").doesNotContain("update").doesNotContain("delete");
+        }
+
+        // Verify InvoiceClient.create does not fall back to limit(1)
+        GeneratedSourceFile invoiceClientFile = files.stream()
+                .filter(f -> f.className().equals("InvoiceClient"))
+                .findFirst().orElseThrow();
+        assertThat(invoiceClientFile.content()).doesNotContain("findMany(q -> q.limit(1))");
+        assertThat(invoiceClientFile.content()).doesNotContain("WherePredicate.raw(\"1=1\")");
+    }
 }

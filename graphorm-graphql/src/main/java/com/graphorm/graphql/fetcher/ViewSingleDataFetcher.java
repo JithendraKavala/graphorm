@@ -98,19 +98,23 @@ public class ViewSingleDataFetcher implements DataFetcher<Map<String, Object>> {
 
         if (analyzed != null) {
             FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
-            SecurityPlannerInterceptor.verifyFieldAccess(view, analyzed.requestedScalarFields(), authorizer);
+            SecurityPlannerInterceptor.verifySelectionAccess(view, analyzed, registry, authorizer);
         }
 
         Set<String> selectedFieldNames = null;
-        if (analyzed != null && !analyzed.requestedScalarFields().isEmpty()) {
-            selectedFieldNames = new LinkedHashSet<>(analyzed.requestedScalarFields());
-            selectedFieldNames.addAll(analyzed.hiddenDependencyFields());
+        if (analyzed != null) {
+            selectedFieldNames = analyzed.completeProjectedFields().isEmpty()
+                    ? Set.of(SelectionSetAnalyzer.EMPTY_PROJECTION_ALIAS)
+                    : new LinkedHashSet<>(analyzed.completeProjectedFields());
         }
 
-        SelectQuery query = ViewQueryPlanner.plan(view, registry, selectedFieldNames, dialect)
-                .where(WherePredicate.eq(pkField, idValue))
-                .limit(1)
-                .build();
+        SelectQuery query = SelectionSetAnalyzer.withEmptyProjectionMarker(
+                ViewQueryPlanner.plan(view, registry, selectedFieldNames, dialect)
+                        .where(WherePredicate.eq(pkField, idValue))
+                        .limit(1)
+                        .build()
+        );
+        Set<String> hiddenToStrip = SelectionSetAnalyzer.hiddenFieldsToStrip(analyzed);
 
         Optional<GraphOrmCacheManager> cacheOpt = executor.cacheManager();
         if (view.isCached() && cacheOpt.isPresent()) {
@@ -127,8 +131,8 @@ public class ViewSingleDataFetcher implements DataFetcher<Map<String, Object>> {
             Optional<Map<String, Object>> row = executor.queryForObject(query);
             Map<String, Object> normalized = row.map(r -> EntityRowNormalizer.normalize(r, view)).orElse(null);
             Map<String, Object> result = normalized;
-            if (normalized != null && analyzed != null && !analyzed.hiddenDependencyFields().isEmpty()) {
-                result = ResponseAssembler.stripHidden(normalized, analyzed.hiddenDependencyFields());
+            if (normalized != null && !hiddenToStrip.isEmpty()) {
+                result = ResponseAssembler.stripHidden(normalized, hiddenToStrip);
             }
             if (result != null) {
                 cm.put(cacheKey, result, view.cacheTtl(), view.cacheTags());
@@ -138,8 +142,8 @@ public class ViewSingleDataFetcher implements DataFetcher<Map<String, Object>> {
 
         Optional<Map<String, Object>> row = executor.queryForObject(query);
         Map<String, Object> normalized = row.map(r -> EntityRowNormalizer.normalize(r, view)).orElse(null);
-        if (normalized != null && analyzed != null && !analyzed.hiddenDependencyFields().isEmpty()) {
-            return ResponseAssembler.stripHidden(normalized, analyzed.hiddenDependencyFields());
+        if (normalized != null && !hiddenToStrip.isEmpty()) {
+            return ResponseAssembler.stripHidden(normalized, hiddenToStrip);
         }
         return normalized;
     }

@@ -38,7 +38,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -48,69 +47,11 @@ import java.util.stream.Collectors;
  */
 public class SqliteDialect implements SqlDialect {
 
-    private static final Pattern EXPLICIT_EXPRESSION_PATTERN =
-            Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*\\s*\\(.*\\)$");
-
     private final SqliteErrorTranslator errorTranslator = new SqliteErrorTranslator();
 
     @Override
     public String quoteIdentifier(String identifier) {
-        Objects.requireNonNull(identifier, "Identifier must not be null");
-        if (identifier.isBlank()) {
-            throw new IllegalArgumentException("Identifier must not be blank");
-        }
-
-        if (identifier.equals("*")) {
-            return "*";
-        }
-
-        if (identifier.contains(";") || identifier.contains("--") || identifier.contains("/*")
-                || identifier.contains("*/") || identifier.contains("\0") || identifier.contains("\r")
-                || identifier.contains("\n")) {
-            throw new IllegalArgumentException("Identifier contains illegal syntax characters: " + identifier);
-        }
-
-        if (EXPLICIT_EXPRESSION_PATTERN.matcher(identifier).matches()) {
-            return identifier;
-        }
-
-        if (identifier.contains("(") || identifier.contains(")")) {
-            throw new IllegalArgumentException("Identifier contains illegal syntax characters (parentheses): " + identifier);
-        }
-
-        // Handle composite or qualified identifiers like "students.id" or "s.*"
-        if (identifier.contains(".")) {
-            String[] parts = identifier.split("\\.");
-            return Arrays.stream(parts)
-                    .map(this::quoteSingleIdentifier)
-                    .collect(Collectors.joining("."));
-        }
-
-        return quoteSingleIdentifier(identifier);
-    }
-
-    private String quoteSingleIdentifier(String part) {
-        if (part.equals("*")) {
-            return "*";
-        }
-        if (part.startsWith("\"") && part.endsWith("\"") && part.length() >= 2) {
-            String inner = part.substring(1, part.length() - 1);
-            boolean escaped = true;
-            for (int i = 0; i < inner.length(); i++) {
-                if (inner.charAt(i) == '"') {
-                    if (i + 1 < inner.length() && inner.charAt(i + 1) == '"') {
-                        i++;
-                    } else {
-                        escaped = false;
-                        break;
-                    }
-                }
-            }
-            if (escaped) {
-                return part;
-            }
-        }
-        return "\"" + part.replace("\"", "\"\"") + "\"";
+        return SqlIdentifierHelper.quoteIdentifier(identifier, '"', false);
     }
 
     @Override

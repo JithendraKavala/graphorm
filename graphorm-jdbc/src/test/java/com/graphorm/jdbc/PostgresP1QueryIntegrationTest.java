@@ -258,7 +258,7 @@ public class PostgresP1QueryIntegrationTest {
         assertThat(results).hasSize(3);
 
         SelectQuery countQuery = SelectQuery.from("p1_events")
-                .columns("COUNT(*) as cnt")
+                .column("COUNT(*)", "cnt")
                 .build();
         Map<String, Object> countRow = executor.queryForObject(countQuery).orElseThrow();
         assertThat(((Number) countRow.get("cnt")).intValue()).isGreaterThanOrEqualTo(3);

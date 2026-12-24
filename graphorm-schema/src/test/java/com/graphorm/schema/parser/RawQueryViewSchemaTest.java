@@ -11,6 +11,8 @@ import com.graphorm.schema.validation.ValidationResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("Raw SQL Query View Schema & AST Tests (Strategy C: @@query)")
@@ -205,5 +207,67 @@ class RawQueryViewSchemaTest {
         ValidationResult result = SchemaValidator.validate(doc);
         assertThat(result.hasErrors()).isTrue();
         assertThat(result.getErrors()).anyMatch(e -> e.message().contains("forbidden DDL/DML statement: DROP"));
+    }
+
+    @Test
+    @DisplayName("Should reject @@query stacked queries, comment bypasses, non-word prefixes, and expanded forbidden keywords")
+    void shouldRejectAdvancedSqlInjectionAttempts() {
+        List<String> maliciousQueries = List.of(
+                "SELECT id FROM student; SELECT 1",
+                "/* comment */ DELETE FROM student",
+                "-- comment\nDROP TABLE student",
+                "/* unclosed comment SELECT id FROM student",
+                "SELECTIVE id FROM student",
+                "WITHDRAW id FROM student",
+                "SELECT id INTO evil_table FROM student",
+                "WITH cte AS (SELECT 1) MERGE INTO student USING cte ON true WHEN MATCHED THEN DELETE",
+                "SELECT id FROM student WHERE 1=1 AND EXISTS (SELECT 1); CALL evil()",
+                "SELECT 1; EXEC xp_cmdshell('whoami')",
+                "SELECT 1; GRANT ALL ON student TO public",
+                "SELECT 1; PRAGMA table_info(student)",
+                "SELECT 1; ATTACH DATABASE 'x' AS y"
+        );
+
+        for (String sql : maliciousQueries) {
+            String schema = """
+                    view BadView {
+                        id Int @id
+                        @@query("%s")
+                    }
+                    """.formatted(sql.replace("\n", "\\n").replace("\"", "\\\""));
+            SchemaDocument doc = GraphOrmParserFacade.parse(schema);
+            ValidationResult result = SchemaValidator.validate(doc);
+            assertThat(result.hasErrors())
+                    .as("Expected validation error for malicious @@query: %s", sql)
+                    .isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("Should validate @private and reject unknown field and block attributes")
+    void shouldValidatePrivateAndRejectUnknownAttributes() {
+        String validPrivateSchema = """
+                model User {
+                    id           Int    @id @default(autoincrement())
+                    email        String @unique
+                    passwordHash String @private
+                }
+                """;
+        ValidationResult validRes = SchemaValidator.validate(GraphOrmParserFacade.parse(validPrivateSchema));
+        assertThat(validRes.hasErrors()).isFalse();
+
+        String invalidSchema = """
+                model BadUser {
+                    id           Int    @id
+                    passwordHash String @private("arg")
+                    typoField    String @pritave
+                    @@unknownBlock("x")
+                }
+                """;
+        ValidationResult invalidRes = SchemaValidator.validate(GraphOrmParserFacade.parse(invalidSchema));
+        assertThat(invalidRes.hasErrors()).isTrue();
+        assertThat(invalidRes.getErrors()).anyMatch(e -> e.message().contains("@private") && e.message().contains("does not accept arguments"));
+        assertThat(invalidRes.getErrors()).anyMatch(e -> e.message().contains("Unknown field attribute '@pritave'"));
+        assertThat(invalidRes.getErrors()).anyMatch(e -> e.message().contains("Unknown block attribute '@@unknownBlock'"));
     }
 }

@@ -193,5 +193,112 @@ describe('UniversityDataService (api.ts)', () => {
       expect(() => service.initRealtimeSubscription()).not.toThrow();
       expect(() => service.closeRealtimeSubscription()).not.toThrow();
     });
+
+    it('should return GraphQL partial error with sanitized code when querying protected fields without role', async () => {
+      service.setRole('STUDENT');
+      const query = `
+        query GetInstructorsWithSalary {
+          instructors {
+            id
+            name
+            salary
+          }
+        }
+      `;
+      const result = await service.executeGraphQl(query);
+      expect(result.data).toBeDefined();
+      expect(result.data.instructors).toBeDefined();
+      expect(result.data.instructors[0].name).toBe('Alan Turing');
+      expect(result.data.instructors[0].salary).toBeUndefined();
+      expect(result.errors).toBeDefined();
+      expect(result.errors?.[0].message).toContain('Access denied for field "salary"');
+      expect(result.errors?.[0].extensions?.code).toBe('FORBIDDEN');
+    });
+
+    it('should block cyclic nested queries with GraphOrmDepthExceededException via executeDepthLimitTest', async () => {
+      const result = await service.executeDepthLimitTest();
+      expect(result.depth.max).toBe(10);
+      expect(result.depth.actual).toBe(11);
+      expect(result.response.errors).toBeDefined();
+      expect(result.response.errors?.[0].message).toContain('Query depth limit of 10 exceeded');
+      expect(result.response.errors?.[0].extensions?.exception).toBe(
+        'com.graphorm.graphql.security.GraphOrmDepthExceededException'
+      );
+    });
+
+    it('should block high-multiplier queries with GraphOrmComplexityExceededException via executeComplexityLimitTest', async () => {
+      const result = await service.executeComplexityLimitTest();
+      expect(result.complexity.max).toBe(150);
+      expect(result.complexity.actual).toBe(250);
+      expect(result.response.errors).toBeDefined();
+      expect(result.response.errors?.[0].message).toContain('Query complexity limit of 150 exceeded');
+      expect(result.response.errors?.[0].extensions?.exception).toBe(
+        'com.graphorm.graphql.security.GraphOrmComplexityExceededException'
+      );
+    });
+
+    it('should return dialect comparisons for PostgreSQL, MySQL, and SQLite', () => {
+      const dialects = service.getDialectComparisons();
+      expect(dialects).toHaveLength(3);
+      expect(dialects.map((d) => d.dialect)).toEqual(['POSTGRESQL', 'MYSQL', 'SQLITE']);
+      expect(dialects.find((d) => d.dialect === 'POSTGRESQL')?.quoteChar).toBe('"');
+      expect(dialects.find((d) => d.dialect === 'MYSQL')?.quoteChar).toBe('`');
+    });
+
+    it('should translate vendor error codes into portable GraphORM exceptions', () => {
+      const pgErrors = service.getDialectErrorMappings('POSTGRESQL');
+      expect(pgErrors[0].rawErrorCode).toBe('23505');
+      expect(pgErrors[0].graphormException).toBe('com.graphorm.core.exception.DuplicateKeyException');
+
+      const myErrors = service.getDialectErrorMappings('MYSQL');
+      expect(myErrors[0].rawErrorCode).toBe(1062);
+      expect(myErrors[0].graphormException).toBe('com.graphorm.core.exception.DuplicateKeyException');
+
+      const sqliteErrors = service.getDialectErrorMappings('SQLITE');
+      expect(sqliteErrors[0].rawErrorCode).toBe(19);
+      expect(sqliteErrors[0].graphormException).toBe('com.graphorm.core.exception.DuplicateKeyException');
+    });
+
+    it('should return a valid migration plan with destructive change detection', () => {
+      const plan = service.getMigrationPlan();
+      expect(plan.version).toBeDefined();
+      expect(plan.hasDestructiveChanges).toBe(true);
+      expect(plan.operations).toHaveLength(4);
+      expect(plan.operations.some((op) => op.isDestructive)).toBe(true);
+      expect(plan.advisoryLock).toContain('pg_advisory_lock');
+    });
+
+    it('should partition parameter lists into 1000-sized chunks', () => {
+      const sim = service.simulateParameterChunking(2500, 1000);
+      expect(sim.chunkCount).toBe(3);
+      expect(sim.chunks[0].parameterCount).toBe(1000);
+      expect(sim.chunks[1].parameterCount).toBe(1000);
+      expect(sim.chunks[2].parameterCount).toBe(500);
+      expect(sim.compiledWhereSql).toContain('OR');
+    });
+
+    it('should strip tampered client inputs and hydrate injected columns from security context', () => {
+      const simulations = service.simulateInjectedMutation({
+        tenantId: 'unauthorized-tenant',
+        createdById: 'fake-admin',
+      });
+      expect(simulations).toHaveLength(2);
+      expect(simulations[0].isTampered).toBe(true);
+      expect(simulations[0].persistedValue).toBe('tenant-engineering-prod');
+      expect(simulations[1].isTampered).toBe(true);
+      expect(simulations[1].persistedValue).toBe('usr_dean_alan_turing');
+    });
+
+    it('should reject non-OK HTTP responses in executeGraphQl when connected to backend', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn()
+          .mockResolvedValueOnce({ ok: true, status: 200 })
+          .mockResolvedValueOnce({ ok: false, status: 500, statusText: 'Internal Server Error' })
+      );
+      await service.checkBackendConnection();
+      expect(service.isConnected()).toBe(true);
+      await expect(service.executeGraphQl('query { students { id } }')).rejects.toThrow('GraphQL HTTP 500');
+    });
   });
 });

@@ -161,6 +161,7 @@ class Milestone8SecurityIntegrationTest {
                         "spring.datasource.password=" + password,
                         "spring.datasource.driver-class-name=org.postgresql.Driver",
                         "graphorm.schema-location=classpath:security-schema.graphorm",
+                        "spring.graphql.schema.locations=classpath:security-graphql/",
                         "graphorm.graphql.enabled=true",
                         "graphorm.graphql.auto-fetchers=true",
                         "graphorm.metrics.enabled=true"

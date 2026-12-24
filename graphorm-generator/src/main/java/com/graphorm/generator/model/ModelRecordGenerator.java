@@ -12,6 +12,7 @@ import javax.lang.model.element.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Matcher;
 
 /**
  * Generates immutable Java 21 model records matching schema models with component accessors,
@@ -166,7 +167,10 @@ public final class ModelRecordGenerator {
         }
         recordHeader.append(") {");
 
-        String recordCode = rawCode.replaceFirst("public class " + modelName + " \\{", recordHeader.toString());
+        String recordCode = rawCode.replaceFirst(
+                "public class " + modelName + " \\{",
+                Matcher.quoteReplacement(recordHeader.toString())
+        );
 
         return new GeneratedSourceFile(packageName, modelName, recordCode);
     }

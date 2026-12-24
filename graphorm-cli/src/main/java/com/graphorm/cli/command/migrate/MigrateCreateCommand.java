@@ -74,6 +74,13 @@ public class MigrateCreateCommand implements Callable<Integer> {
     )
     private String dbSchema = "public";
 
+    @Option(
+            names = {"--allow-destructive"},
+            description = "Allow generating destructive migration statements (e.g. DROP TABLE, DROP COLUMN)",
+            defaultValue = "false"
+    )
+    private boolean allowDestructive = false;
+
     public MigrateCreateCommand() {}
 
     public MigrateCreateCommand(String name, Path schemaPath, Path migrationsDir, String jdbcUrl, String username, String password) {
@@ -102,7 +109,7 @@ public class MigrateCreateCommand implements Callable<Integer> {
 
         MigrationManager manager = new MigrationManager();
         try (Connection conn = MigrateHelper.openConnection(jdbcUrl, username, password, dbSchema)) {
-            Optional<Path> generated = manager.generate(name, migrationsDir, registry, conn, dbSchema);
+            Optional<Path> generated = manager.generate(name, migrationsDir, registry, conn, dbSchema, allowDestructive);
             if (generated.isPresent()) {
                 out.println("✓ Generated migration: " + generated.get());
                 return 0;

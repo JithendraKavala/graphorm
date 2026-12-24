@@ -41,12 +41,30 @@ import java.util.Set;
 public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>>> {
 
     private static final Logger log = LoggerFactory.getLogger(ViewListDataFetcher.class);
+    public static final int DEFAULT_MAX_PAGE_SIZE = 100;
 
     private final ViewModelMetadata view;
     private final ModelRegistry registry;
     private final QueryExecutionEngine executor;
     private final ArgumentBinder argumentBinder;
     private final SqlDialect dialect;
+    private final int maxPageSize;
+
+    public ViewListDataFetcher(
+            ViewModelMetadata view,
+            ModelRegistry registry,
+            QueryExecutionEngine executor,
+            ArgumentBinder argumentBinder,
+            SqlDialect dialect,
+            int maxPageSize
+    ) {
+        this.view = Objects.requireNonNull(view, "ViewModelMetadata must not be null");
+        this.registry = Objects.requireNonNull(registry, "ModelRegistry must not be null");
+        this.executor = Objects.requireNonNull(executor, "QueryExecutionEngine must not be null");
+        this.argumentBinder = argumentBinder != null ? argumentBinder : new ArgumentBinder();
+        this.dialect = dialect != null ? dialect : (executor instanceof JdbcExecutor je ? je.dialect() : new PostgreSqlDialect());
+        this.maxPageSize = maxPageSize > 0 ? maxPageSize : DEFAULT_MAX_PAGE_SIZE;
+    }
 
     public ViewListDataFetcher(
             ViewModelMetadata view,
@@ -55,15 +73,11 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
             ArgumentBinder argumentBinder,
             SqlDialect dialect
     ) {
-        this.view = Objects.requireNonNull(view, "ViewModelMetadata must not be null");
-        this.registry = Objects.requireNonNull(registry, "ModelRegistry must not be null");
-        this.executor = Objects.requireNonNull(executor, "QueryExecutionEngine must not be null");
-        this.argumentBinder = argumentBinder != null ? argumentBinder : new ArgumentBinder();
-        this.dialect = dialect != null ? dialect : (executor instanceof JdbcExecutor je ? je.dialect() : new PostgreSqlDialect());
+        this(view, registry, executor, argumentBinder, dialect, DEFAULT_MAX_PAGE_SIZE);
     }
 
     public ViewListDataFetcher(ViewModelMetadata view, ModelRegistry registry, QueryExecutionEngine executor) {
-        this(view, registry, executor, new ArgumentBinder(), (executor instanceof JdbcExecutor je ? je.dialect() : new PostgreSqlDialect()));
+        this(view, registry, executor, new ArgumentBinder(), (executor instanceof JdbcExecutor je ? je.dialect() : new PostgreSqlDialect()), DEFAULT_MAX_PAGE_SIZE);
     }
 
     @Override
@@ -87,13 +101,14 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
 
         if (analyzed != null) {
             FieldAuthorizer authorizer = FieldAuthorizerContext.resolve(env);
-            SecurityPlannerInterceptor.verifyFieldAccess(view, analyzed.requestedScalarFields(), authorizer);
+            SecurityPlannerInterceptor.verifySelectionAccess(view, analyzed, registry, authorizer);
         }
 
         Set<String> selectedFieldNames = null;
-        if (analyzed != null && !analyzed.requestedScalarFields().isEmpty()) {
-            selectedFieldNames = new LinkedHashSet<>(analyzed.requestedScalarFields());
-            selectedFieldNames.addAll(analyzed.hiddenDependencyFields());
+        if (analyzed != null) {
+            selectedFieldNames = analyzed.completeProjectedFields().isEmpty()
+                    ? Set.of(SelectionSetAnalyzer.EMPTY_PROJECTION_ALIAS)
+                    : new LinkedHashSet<>(analyzed.completeProjectedFields());
         }
 
         ViewQueryPlanner.ViewQueryBuilder builder = ViewQueryPlanner.plan(view, registry, selectedFieldNames, dialect);
@@ -109,8 +124,10 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
         }
 
         Integer limit = argumentBinder.bindLimit(env);
-        if (limit != null) {
-            builder.limit(limit);
+        if (limit != null && limit > 0) {
+            builder.limit(Math.min(limit, maxPageSize));
+        } else {
+            builder.limit(maxPageSize);
         }
 
         Integer offset = argumentBinder.bindOffset(env);
@@ -118,7 +135,8 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
             builder.offset(offset);
         }
 
-        SelectQuery query = builder.build();
+        SelectQuery query = SelectionSetAnalyzer.withEmptyProjectionMarker(builder.build());
+        Set<String> hiddenToStrip = SelectionSetAnalyzer.hiddenFieldsToStrip(analyzed);
         Optional<GraphOrmCacheManager> cacheOpt = executor.cacheManager();
         if (view.isCached() && cacheOpt.isPresent()) {
             GraphOrmCacheManager cm = cacheOpt.get();
@@ -134,8 +152,8 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
                     .map(r -> EntityRowNormalizer.normalize(r, view))
                     .toList();
             List<Map<String, Object>> result = normalizedRows;
-            if (analyzed != null && !analyzed.hiddenDependencyFields().isEmpty()) {
-                result = ResponseAssembler.stripHiddenList(normalizedRows, analyzed.hiddenDependencyFields());
+            if (!hiddenToStrip.isEmpty()) {
+                result = ResponseAssembler.stripHiddenList(normalizedRows, hiddenToStrip);
             }
             cm.put(cacheKey, result, view.cacheTtl(), view.cacheTags());
             return result;
@@ -146,13 +164,17 @@ public class ViewListDataFetcher implements DataFetcher<List<Map<String, Object>
                 .map(r -> EntityRowNormalizer.normalize(r, view))
                 .toList();
 
-        if (analyzed != null && !analyzed.hiddenDependencyFields().isEmpty()) {
-            return ResponseAssembler.stripHiddenList(normalizedRows, analyzed.hiddenDependencyFields());
+        if (!hiddenToStrip.isEmpty()) {
+            return ResponseAssembler.stripHiddenList(normalizedRows, hiddenToStrip);
         }
         return normalizedRows;
     }
 
     public ViewModelMetadata view() {
         return view;
+    }
+
+    public int maxPageSize() {
+        return maxPageSize;
     }
 }

@@ -8,16 +8,20 @@ import com.graphorm.core.query.OrderByClause;
 import com.graphorm.core.query.OrderDirection;
 import com.graphorm.core.query.WherePredicate;
 import com.graphorm.graphql.fetcher.EntityRowNormalizer;
+import com.graphorm.graphql.security.FieldAuthorizerContext;
+import com.graphorm.graphql.security.SecurityPlannerInterceptor;
 import graphql.schema.DataFetchingEnvironment;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Translates GraphQL operation arguments (e.g. {@code where}, {@code orderBy}, {@code limit}, {@code offset})
@@ -47,7 +51,36 @@ public final class ArgumentBinder {
             return null;
         }
         Object whereArg = env.getArgument(ARG_WHERE);
+        if (whereArg != null && entity != null) {
+            Set<String> referencedFields = new LinkedHashSet<>();
+            collectWhereFieldNames(whereArg, referencedFields);
+            SecurityPlannerInterceptor.verifyFieldAccess(entity, referencedFields, FieldAuthorizerContext.resolve(env));
+        }
         return bindWhere(whereArg, entity);
+    }
+
+    private static void collectWhereFieldNames(Object whereArg, Set<String> out) {
+        if (!(whereArg instanceof Map<?, ?> rawMap)) {
+            return;
+        }
+        for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+            String key = Objects.toString(entry.getKey(), "").trim();
+            if (key.isBlank()) {
+                continue;
+            }
+            Object val = entry.getValue();
+            if ("AND".equalsIgnoreCase(key) || "OR".equalsIgnoreCase(key)) {
+                if (val instanceof Collection<?> list) {
+                    for (Object child : list) {
+                        collectWhereFieldNames(child, out);
+                    }
+                }
+            } else if ("NOT".equalsIgnoreCase(key)) {
+                collectWhereFieldNames(val, out);
+            } else {
+                out.add(key);
+            }
+        }
     }
 
     /**
@@ -239,7 +272,38 @@ public final class ArgumentBinder {
             return List.of();
         }
         Object orderByArg = env.getArgument(ARG_ORDER_BY);
+        if (orderByArg != null && entity != null) {
+            Set<String> referencedFields = new LinkedHashSet<>();
+            collectOrderByFieldNames(orderByArg, referencedFields);
+            SecurityPlannerInterceptor.verifyFieldAccess(entity, referencedFields, FieldAuthorizerContext.resolve(env));
+        }
         return bindOrderBy(orderByArg, entity);
+    }
+
+    private static void collectOrderByFieldNames(Object orderByArg, Set<String> out) {
+        if (orderByArg instanceof Map<?, ?> map) {
+            for (Object key : map.keySet()) {
+                String name = Objects.toString(key, "").trim();
+                if (!name.isBlank()) {
+                    out.add(name);
+                }
+            }
+        } else if (orderByArg instanceof Collection<?> list) {
+            for (Object item : list) {
+                if (item != null) {
+                    collectOrderByFieldNames(item, out);
+                }
+            }
+        } else if (orderByArg instanceof String str) {
+            String trimmed = str.trim();
+            if (!trimmed.isBlank()) {
+                if (trimmed.contains("_")) {
+                    out.add(trimmed.split("_")[0]);
+                } else {
+                    out.add(trimmed);
+                }
+            }
+        }
     }
 
     /**
@@ -362,7 +426,8 @@ public final class ArgumentBinder {
         if (offsetVal == null) {
             offsetVal = env.getArgument(ARG_SKIP);
         }
-        return parseInteger(offsetVal);
+        Integer parsed = parseInteger(offsetVal);
+        return parsed != null ? Math.max(0, parsed) : null;
     }
 
     private Integer parseInteger(Object val) {

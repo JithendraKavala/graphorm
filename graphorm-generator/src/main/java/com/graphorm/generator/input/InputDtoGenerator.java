@@ -12,6 +12,7 @@ import com.squareup.javapoet.*;
 
 import javax.lang.model.element.Modifier;
 import java.util.*;
+import java.util.regex.Matcher;
 
 /**
  * Generates CreateInput and UpdateInput DTOs strictly for regular models.
@@ -58,6 +59,10 @@ public final class InputDtoGenerator {
     public static GeneratedSourceFile generateCreateInput(ModelMetadata model, ModelRegistry registry, GeneratorConfig config) {
         Objects.requireNonNull(model, "ModelMetadata must not be null");
         Objects.requireNonNull(config, "GeneratorConfig must not be null");
+        if (model.isReadOnly()) {
+            throw new ReadOnlyViewException(model.name(), "CREATE_INPUT",
+                    "Cannot generate CreateInput for read-only model: " + model.name());
+        }
 
         String packageName = config.inputPackage();
         String className = model.name() + "CreateInput";
@@ -150,7 +155,10 @@ public final class InputDtoGenerator {
         }
         recordHeader.append(") {");
 
-        String recordCode = rawCode.replaceFirst("public class " + className + " \\{", recordHeader.toString());
+        String recordCode = rawCode.replaceFirst(
+                "public class " + className + " \\{",
+                Matcher.quoteReplacement(recordHeader.toString())
+        );
 
         return new GeneratedSourceFile(packageName, className, recordCode);
     }
@@ -166,6 +174,10 @@ public final class InputDtoGenerator {
     public static GeneratedSourceFile generateUpdateInput(ModelMetadata model, ModelRegistry registry, GeneratorConfig config) {
         Objects.requireNonNull(model, "ModelMetadata must not be null");
         Objects.requireNonNull(config, "GeneratorConfig must not be null");
+        if (model.isReadOnly()) {
+            throw new ReadOnlyViewException(model.name(), "UPDATE_INPUT",
+                    "Cannot generate UpdateInput for read-only model: " + model.name());
+        }
 
         String packageName = config.inputPackage();
         String className = model.name() + "UpdateInput";
@@ -260,7 +272,10 @@ public final class InputDtoGenerator {
         }
         recordHeader.append(") {");
 
-        String recordCode = rawCode.replaceFirst("public class " + className + " \\{", recordHeader.toString());
+        String recordCode = rawCode.replaceFirst(
+                "public class " + className + " \\{",
+                Matcher.quoteReplacement(recordHeader.toString())
+        );
 
         return new GeneratedSourceFile(packageName, className, recordCode);
     }

@@ -62,21 +62,31 @@ public final class ClientApiGenerator {
 
         ClassName modelType = ClassName.get(config.modelPackage(), modelName);
         ClassName filterType = ClassName.get(config.filterPackage(), modelName + "Filter");
-        ClassName createInputType = ClassName.get(config.inputPackage(), modelName + "CreateInput");
-        ClassName updateInputType = ClassName.get(config.inputPackage(), modelName + "UpdateInput");
-
-        TypeName accessorInterface = ParameterizedTypeName.get(
-                ClassName.get("com.graphorm.generator.client", "ModelAccessor"),
-                modelType,
-                filterType,
-                createInputType,
-                updateInputType
-        );
+        TypeName accessorInterface;
+        if (model.isReadOnly()) {
+            accessorInterface = ParameterizedTypeName.get(
+                    ClassName.get("com.graphorm.generator.client", "ReadOnlyModelAccessor"),
+                    modelType,
+                    filterType
+            );
+        } else {
+            ClassName createInputType = ClassName.get(config.inputPackage(), modelName + "CreateInput");
+            ClassName updateInputType = ClassName.get(config.inputPackage(), modelName + "UpdateInput");
+            accessorInterface = ParameterizedTypeName.get(
+                    ClassName.get("com.graphorm.generator.client", "ModelAccessor"),
+                    modelType,
+                    filterType,
+                    createInputType,
+                    updateInputType
+            );
+        }
 
         TypeSpec.Builder classBuilder = TypeSpec.classBuilder(clientClassName)
                 .addModifiers(Modifier.PUBLIC)
                 .addSuperinterface(accessorInterface)
-                .addJavadoc("Type-safe client accessor for {@link $T}.\n", modelType);
+                .addJavadoc(model.isReadOnly()
+                        ? "Read-only type-safe client accessor for {@link $T}.\n"
+                        : "Type-safe client accessor for {@link $T}.\n", modelType);
 
         // Fields: executor, registry, dialect, metadata
         classBuilder.addField(JdbcExecutor.class, "executor", Modifier.PRIVATE, Modifier.FINAL);
@@ -155,13 +165,15 @@ public final class ClientApiGenerator {
         String pkField = model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().get(0);
         String pkCol = model.findField(pkField).map(FieldMetadata::dbColumnName).orElse(pkField);
 
-        classBuilder.addMethod(MethodSpec.methodBuilder("findById")
+        MethodSpec.Builder findByIdBuilder = MethodSpec.methodBuilder("findById")
                 .addModifiers(Modifier.PUBLIC)
-                .addAnnotation(Override.class)
                 .returns(ParameterizedTypeName.get(ClassName.get(Optional.class), modelType))
                 .addParameter(Object.class, "id")
-                .addStatement("return findUnique(q -> q.where($T.eq($S, id)))", WherePredicate.class, pkCol)
-                .build());
+                .addStatement("return findUnique(q -> q.where($T.eq($S, id)))", WherePredicate.class, pkCol);
+        if (!model.isReadOnly()) {
+            findByIdBuilder.addAnnotation(Override.class);
+        }
+        classBuilder.addMethod(findByIdBuilder.build());
 
         // count()
         classBuilder.addMethod(MethodSpec.methodBuilder("count")
@@ -195,74 +207,77 @@ public final class ClientApiGenerator {
                 .addStatement("return count(specConsumer) > 0")
                 .build());
 
-        // create(CreateInput)
-        MethodSpec.Builder createMethod = MethodSpec.methodBuilder("create")
-                .addModifiers(Modifier.PUBLIC)
-                .addAnnotation(Override.class)
-                .returns(modelType)
-                .addParameter(createInputType, "createInput")
-                .addStatement("$T.ensureWritable(metadata, \"INSERT\")", QueryGuards.class)
-                .addStatement("$T.requireNonNull(createInput, \"createInput must not be null\")", Objects.class)
-                .addStatement("$T<String, Object> values = createInput.toMap()", Map.class)
-                .addStatement("$T insertQuery = $T.into(metadata.tableName()).values(values).build()",
-                        InsertQuery.class, InsertQuery.class)
-                .addStatement("if (dialect.supportsReturning()) {\n" +
-                        "    $T<$T> created = executor.executeInsertAndReturn(insertQuery, $T.class);\n" +
-                        "    if (created.isPresent()) return created.get();\n" +
-                        "} else {\n" +
-                        "    executor.executeUpdate(insertQuery);\n" +
-                        "}", Optional.class, modelType, modelType)
-                .addStatement("Object pkVal = values.get($S)", pkCol)
-                .addStatement("if (pkVal != null) return findById(pkVal).orElseThrow()")
-                .addStatement("return findMany(q -> q.limit(1)).stream().findFirst().orElseThrow()");
+        if (!model.isReadOnly()) {
+            ClassName createInputType = ClassName.get(config.inputPackage(), modelName + "CreateInput");
+            ClassName updateInputType = ClassName.get(config.inputPackage(), modelName + "UpdateInput");
 
-        classBuilder.addMethod(createMethod.build());
+            // create(CreateInput)
+            MethodSpec.Builder createMethod = MethodSpec.methodBuilder("create")
+                    .addModifiers(Modifier.PUBLIC)
+                    .addAnnotation(Override.class)
+                    .returns(modelType)
+                    .addParameter(createInputType, "createInput")
+                    .addStatement("$T.ensureWritable(metadata, \"INSERT\")", QueryGuards.class)
+                    .addStatement("$T.requireNonNull(createInput, \"createInput must not be null\")", Objects.class)
+                    .addStatement("$T<String, Object> values = createInput.toMap()", Map.class)
+                    .addStatement("$T insertQuery = $T.into(metadata.tableName()).values(values).build()",
+                            InsertQuery.class, InsertQuery.class)
+                    .addStatement("$T<$T> created = executor.executeInsertAndReturn(insertQuery, $T.class)",
+                            Optional.class, modelType, modelType)
+                    .addStatement("if (created.isPresent()) return created.get()")
+                    .addStatement("Object pkVal = values.get($S)", pkCol)
+                    .addStatement("if (pkVal != null) return findById(pkVal).orElseThrow()")
+                    .addStatement("throw new $T(\"Unable to retrieve newly created \" + metadata.name() + \" after insert\")",
+                            IllegalStateException.class);
 
-        // update(id, UpdateInput)
-        classBuilder.addMethod(MethodSpec.methodBuilder("update")
-                .addModifiers(Modifier.PUBLIC)
-                .addAnnotation(Override.class)
-                .returns(modelType)
-                .addParameter(Object.class, "id")
-                .addParameter(updateInputType, "updateInput")
-                .addStatement("$T.ensureWritable(metadata, \"UPDATE\")", QueryGuards.class)
-                .addStatement("$T.requireNonNull(id, \"id must not be null\")", Objects.class)
-                .addStatement("$T.requireNonNull(updateInput, \"updateInput must not be null\")", Objects.class)
-                .addStatement("$T<String, Object> values = updateInput.toMap()", Map.class)
-                .addStatement("$T updateQuery = $T.table(metadata.tableName()).values(values).where($T.eq($S, id)).build()",
-                        UpdateQuery.class, UpdateQuery.class, WherePredicate.class, pkCol)
-                .addStatement("executor.executeUpdate(updateQuery)")
-                .addStatement("return findById(id).orElseThrow()")
-                .build());
+            classBuilder.addMethod(createMethod.build());
 
-        // delete(id)
-        classBuilder.addMethod(MethodSpec.methodBuilder("delete")
-                .addModifiers(Modifier.PUBLIC)
-                .addAnnotation(Override.class)
-                .returns(TypeName.BOOLEAN)
-                .addParameter(Object.class, "id")
-                .addStatement("$T.ensureWritable(metadata, \"DELETE\")", QueryGuards.class)
-                .addStatement("$T.requireNonNull(id, \"id must not be null\")", Objects.class)
-                .addStatement("$T deleteQuery = $T.from(metadata.tableName()).where($T.eq($S, id)).build()",
-                        DeleteQuery.class, DeleteQuery.class, WherePredicate.class, pkCol)
-                .addStatement("return executor.executeUpdate(deleteQuery) > 0")
-                .build());
+            // update(id, UpdateInput)
+            classBuilder.addMethod(MethodSpec.methodBuilder("update")
+                    .addModifiers(Modifier.PUBLIC)
+                    .addAnnotation(Override.class)
+                    .returns(modelType)
+                    .addParameter(Object.class, "id")
+                    .addParameter(updateInputType, "updateInput")
+                    .addStatement("$T.ensureWritable(metadata, \"UPDATE\")", QueryGuards.class)
+                    .addStatement("$T.requireNonNull(id, \"id must not be null\")", Objects.class)
+                    .addStatement("$T.requireNonNull(updateInput, \"updateInput must not be null\")", Objects.class)
+                    .addStatement("$T<String, Object> values = updateInput.toMap()", Map.class)
+                    .addStatement("$T updateQuery = $T.table(metadata.tableName()).values(values).where($T.eq($S, id)).build()",
+                            UpdateQuery.class, UpdateQuery.class, WherePredicate.class, pkCol)
+                    .addStatement("executor.executeUpdate(updateQuery)")
+                    .addStatement("return findById(id).orElseThrow()")
+                    .build());
 
-        // deleteMany
-        classBuilder.addMethod(MethodSpec.methodBuilder("deleteMany")
-                .addModifiers(Modifier.PUBLIC)
-                .addAnnotation(Override.class)
-                .returns(TypeName.LONG)
-                .addParameter(consumerType, "specConsumer")
-                .addStatement("$T.ensureWritable(metadata, \"DELETE\")", QueryGuards.class)
-                .addStatement("$T spec = new $T(() -> $T.INSTANCE)", querySpecType, querySpecType, filterType)
-                .addStatement("specConsumer.accept(spec)")
-                .addStatement("$T predicate = spec.getPredicate() == null ? $T.raw($S) : spec.getPredicate()",
-                        WherePredicate.class, WherePredicate.class, "1=1")
-                .addStatement("$T deleteQuery = $T.from(metadata.tableName()).where(predicate).build()",
-                        DeleteQuery.class, DeleteQuery.class)
-                .addStatement("return (long) executor.executeUpdate(deleteQuery)")
-                .build());
+            // delete(id)
+            classBuilder.addMethod(MethodSpec.methodBuilder("delete")
+                    .addModifiers(Modifier.PUBLIC)
+                    .addAnnotation(Override.class)
+                    .returns(TypeName.BOOLEAN)
+                    .addParameter(Object.class, "id")
+                    .addStatement("$T.ensureWritable(metadata, \"DELETE\")", QueryGuards.class)
+                    .addStatement("$T.requireNonNull(id, \"id must not be null\")", Objects.class)
+                    .addStatement("$T deleteQuery = $T.from(metadata.tableName()).where($T.eq($S, id)).build()",
+                            DeleteQuery.class, DeleteQuery.class, WherePredicate.class, pkCol)
+                    .addStatement("return executor.executeUpdate(deleteQuery) > 0")
+                    .build());
+
+            // deleteMany
+            classBuilder.addMethod(MethodSpec.methodBuilder("deleteMany")
+                    .addModifiers(Modifier.PUBLIC)
+                    .addAnnotation(Override.class)
+                    .returns(TypeName.LONG)
+                    .addParameter(consumerType, "specConsumer")
+                    .addStatement("$T.ensureWritable(metadata, \"DELETE\")", QueryGuards.class)
+                    .addStatement("$T spec = new $T(() -> $T.INSTANCE)", querySpecType, querySpecType, filterType)
+                    .addStatement("specConsumer.accept(spec)")
+                    .addStatement("$T deleteQuery = spec.getPredicate() != null\n" +
+                            "    ? $T.from(metadata.tableName()).where(spec.getPredicate()).build()\n" +
+                            "    : $T.from(metadata.tableName()).build()",
+                            DeleteQuery.class, DeleteQuery.class, DeleteQuery.class)
+                    .addStatement("return (long) executor.executeUpdate(deleteQuery)")
+                    .build());
+        }
 
         JavaFile javaFile = JavaFile.builder(packageName, classBuilder.build())
                 .indent("    ")

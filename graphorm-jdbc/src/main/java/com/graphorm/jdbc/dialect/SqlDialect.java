@@ -234,8 +234,14 @@ public interface SqlDialect {
     default String formatNotifySql(String channel, String payload) {
         Objects.requireNonNull(channel, "channel must not be null");
         Objects.requireNonNull(payload, "payload must not be null");
+        String sanitized = channel.trim();
+        if (sanitized.isBlank() || sanitized.contains("(") || sanitized.contains(")")
+                || sanitized.contains(".") || "*".equals(sanitized)) {
+            throw new IllegalArgumentException("Invalid NOTIFY channel name: " + channel);
+        }
+        String quotedChannel = quoteIdentifier(sanitized);
         String escaped = payload.replace("'", "''");
-        return "NOTIFY " + channel + ", '" + escaped + "'";
+        return "NOTIFY " + quotedChannel + ", '" + escaped + "'";
     }
 
     // =========================================================================
