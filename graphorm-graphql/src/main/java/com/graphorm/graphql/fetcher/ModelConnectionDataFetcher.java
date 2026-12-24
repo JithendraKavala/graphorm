@@ -5,6 +5,7 @@ import com.graphorm.jdbc.dialect.PostgreSqlDialect;
 import com.graphorm.core.execution.QueryExecutionEngine;
 
 import com.graphorm.core.exception.AccessDeniedException;
+import com.graphorm.core.exception.GraphOrmException;
 import com.graphorm.core.metadata.FieldMetadata;
 import com.graphorm.core.metadata.ModelMetadata;
 import com.graphorm.core.metadata.ModelRegistry;
@@ -125,18 +126,23 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
             }
         }
 
-        SelectQuery.Builder builder = SelectBuilder.forEntity(model, registry);
-
-        WherePredicate where = argumentBinder.bindWhere(env, model);
-        if (where != null) {
-            builder.where(where);
+        List<FieldMetadata> tieBreakerFields = SelectionSetAnalyzer.resolveCursorTieBreakerFields(model, authorizer);
+        if (tieBreakerFields.isEmpty()) {
+            throw new GraphOrmException(
+                    "CURSOR_PAGINATION_UNSUPPORTED",
+                    "Cursor pagination requires a safe, authorized unique key on model '" + model.name() + "'"
+            );
         }
 
+        SelectQuery.Builder builder = SelectBuilder.forEntity(model, registry);
+
+        WherePredicate filterWhere = argumentBinder.bindWhere(env, model);
+
         List<OrderByClause> orderBy = argumentBinder.bindOrderBy(env, model);
-        String tieBreaker = SelectionSetAnalyzer.selectMinimalField(model)
-                .map(FieldMetadata::name)
-                .orElse(model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().get(0));
-        List<OrderByClause> effectiveOrderBy = KeysetPredicateGenerator.ensureTieBreaker(orderBy, tieBreaker);
+        List<OrderByClause> effectiveOrderBy = orderBy;
+        for (FieldMetadata tbField : tieBreakerFields) {
+            effectiveOrderBy = KeysetPredicateGenerator.ensureTieBreaker(effectiveOrderBy, tbField.dbColumnName());
+        }
         builder.orderBy(effectiveOrderBy);
 
         if (analyzedNode != null) {
@@ -164,6 +170,7 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
                 String alias = !field.name().equals(field.dbColumnName()) ? field.name() : null;
                 columns.add(ProjectedColumn.of(field.dbColumnName(), alias));
             }
+            appendOrderByColumns(columns, effectiveOrderBy, authorizer);
             builder.columns(columns.isEmpty() ? List.of(SelectionSetAnalyzer.EMPTY_PROJECTION_MARKER) : columns);
         }
 
@@ -175,15 +182,23 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         int requestedSize = first != null && first > 0 ? first : (last != null && last > 0 ? last : DEFAULT_PAGE_SIZE);
         int pageSize = Math.min(requestedSize, MAX_PAGE_SIZE);
 
+        WherePredicate pageWhere = filterWhere;
         if (after != null) {
-            builder.after(after);
+            WherePredicate keysetPred = KeysetPredicateGenerator.generatePredicate(
+                    effectiveOrderBy, CursorCodec.decode(after), true);
+            pageWhere = pageWhere == null ? keysetPred : pageWhere.and(keysetPred);
+        } else if (before != null) {
+            WherePredicate keysetPred = KeysetPredicateGenerator.generatePredicate(
+                    effectiveOrderBy, CursorCodec.decode(before), false);
+            pageWhere = pageWhere == null ? keysetPred : pageWhere.and(keysetPred);
         }
-        if (before != null) {
-            builder.before(before);
+        if (pageWhere != null) {
+            builder.where(pageWhere);
         }
 
-        // Fetch pageSize + 1 to determine hasNextPage
-        builder.first(pageSize + 1);
+        // Fetch pageSize + 1 to determine hasNextPage; avoid builder.first(...) so SelectBuilder
+        // does not inject a hard-coded "id" tie-breaker when a different unique key is selected.
+        builder.limit(pageSize + 1);
 
         SelectQuery query = builder.build();
         List<Map<String, Object>> rows = executor.queryForList(query);
@@ -205,11 +220,7 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
             Map<String, Object> normalized = EntityRowNormalizer.normalize(row, model);
             List<Object> cursorValues = new ArrayList<>();
             for (OrderByClause ob : effectiveOrderBy) {
-                Object val = row.get(ob.column());
-                if (val == null) {
-                    val = normalized.get(ob.column());
-                }
-                cursorValues.add(val);
+                cursorValues.add(SelectionSetAnalyzer.resolveCursorValue(row, normalized, model, ob));
             }
             String cursor = CursorCodec.encode(cursorValues);
             if (!hiddenToStrip.isEmpty()) {
@@ -229,7 +240,7 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
         if (env.getSelectionSet() != null && env.getSelectionSet().contains("totalCount")) {
             SelectQuery.Builder countBuilder = SelectQuery.from(model.tableName())
                     .column("COUNT(*)", "cnt")
-                    .where(where);
+                    .where(filterWhere);
             if (model.isMultiTenant()) {
                 String tenantId = QueryGuards.requireTenantContext(model, "SELECT");
                 if (tenantId != null) {
@@ -258,7 +269,7 @@ public class ModelConnectionDataFetcher implements DataFetcher<Connection<Map<St
             }
         }
         for (OrderByClause ob : effectiveOrderBy) {
-            FieldMetadata obField = model.findField(ob.column()).orElse(null);
+            FieldMetadata obField = SelectionSetAnalyzer.findFieldByNameOrColumn(model, ob.column()).orElse(null);
             if (obField == null || obField.isPrivate()
                     || (obField.hasAuthRoles() && (authorizer == null || !authorizer.isAuthorized(obField.authRoles())))) {
                 continue;

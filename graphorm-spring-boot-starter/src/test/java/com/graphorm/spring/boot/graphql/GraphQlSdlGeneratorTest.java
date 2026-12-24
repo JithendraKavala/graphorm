@@ -295,5 +295,62 @@ class GraphQlSdlGeneratorTest {
         assertThat(sdl).doesNotContain("secretAudits");
     }
 
+    @Test
+    @DisplayName("Should omit delete subscription and update ID filter for @private PK, and enforce @auth on delete subscription for protected PK")
+    void shouldProtectPrimaryKeyInGeneratedSubscriptions() {
+        ModelMetadata privatePkModel = ModelMetadata.builder("SecretItem")
+                .tableName("secret_items")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).isPrivate(true).build())
+                .addField(FieldMetadata.builder("title", String.class).build())
+                .addPrimaryKeyField("id")
+                .notifyMetadata(com.graphorm.core.metadata.NotifyMetadata.of(java.util.Set.of(
+                        com.graphorm.core.event.NotifyEventType.CREATE,
+                        com.graphorm.core.event.NotifyEventType.UPDATE,
+                        com.graphorm.core.event.NotifyEventType.DELETE
+                )))
+                .build();
+
+        ModelMetadata authPkModel = ModelMetadata.builder("ProtectedItem")
+                .tableName("protected_items")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("title", String.class).build())
+                .addPrimaryKeyField("id")
+                .notifyMetadata(com.graphorm.core.metadata.NotifyMetadata.of(java.util.Set.of(
+                        com.graphorm.core.event.NotifyEventType.UPDATE,
+                        com.graphorm.core.event.NotifyEventType.DELETE
+                )))
+                .build();
+
+        ModelMetadata modelAndPkAuth = ModelMetadata.builder("StrictItem")
+                .tableName("strict_items")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("title", String.class).build())
+                .addPrimaryKeyField("id")
+                .authRoles(List.of("USER", "ADMIN"))
+                .notifyMetadata(com.graphorm.core.metadata.NotifyMetadata.of(java.util.Set.of(
+                        com.graphorm.core.event.NotifyEventType.DELETE
+                )))
+                .build();
+
+        ModelRegistry registry = ModelRegistry.builder()
+                .addModel(privatePkModel)
+                .addModel(authPkModel)
+                .addModel(modelAndPkAuth)
+                .build();
+
+        String sdl = GraphQlSdlGenerator.generate(registry);
+
+        assertThat(sdl).contains("secretItemCreated: SecretItem!");
+        assertThat(sdl).contains("secretItemUpdated: SecretItem!");
+        assertThat(sdl).doesNotContain("secretItemUpdated(id: ID)");
+        assertThat(sdl).doesNotContain("secretItemDeleted");
+
+        assertThat(sdl).contains("protectedItemUpdated(id: ID): ProtectedItem!");
+        assertThat(sdl).contains("protectedItemDeleted: ID! @auth(roles: [\"ADMIN\"])");
+
+        assertThat(sdl).contains("strictItemDeleted: ID! @auth(roles: [\"ADMIN\"])");
+        assertThat(sdl).doesNotContain("strictItemDeleted: ID! @auth(roles: [\"USER\"");
+    }
+
     private static final class Department {}
 }

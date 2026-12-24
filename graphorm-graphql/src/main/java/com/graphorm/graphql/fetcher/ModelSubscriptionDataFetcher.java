@@ -96,7 +96,12 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
             SecurityPlannerInterceptor.verifySelectionAccess(model, analyzed, registry, authorizer);
         }
 
-        String pkField = model.primaryKeyFields().isEmpty() ? "id" : model.primaryKeyFields().getFirst();
+        final List<String> pkFieldNames = resolvePrimaryKeyFieldNames(model);
+        if (eventType == NotifyEventType.DELETE && !pkFieldNames.isEmpty()) {
+            SecurityPlannerInterceptor.verifyFieldAccess(model, pkFieldNames, authorizer);
+        }
+
+        String pkField = pkFieldNames.isEmpty() ? "id" : pkFieldNames.getFirst();
         FieldMetadata pkFieldMeta = model.findField(pkField).orElse(null);
 
         Object rawFilterId = null;
@@ -104,6 +109,9 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
             rawFilterId = env.getArgument(idArgumentName);
         } else if (env.containsArgument("id") && env.getArgument("id") != null) {
             rawFilterId = env.getArgument("id");
+        }
+        if (rawFilterId != null && !pkFieldNames.isEmpty()) {
+            SecurityPlannerInterceptor.verifyFieldAccess(model, pkFieldNames, authorizer);
         }
         final Object filterId = (rawFilterId != null && pkFieldMeta != null)
                 ? EntityRowNormalizer.coerceToFieldType(rawFilterId, pkFieldMeta)
@@ -201,6 +209,10 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
             FieldAuthorizer authorizer
     ) {
         if (eventType == NotifyEventType.DELETE) {
+            List<String> pkFieldNames = resolvePrimaryKeyFieldNames(model);
+            if (!pkFieldNames.isEmpty()) {
+                SecurityPlannerInterceptor.verifyFieldAccess(model, pkFieldNames, authorizer);
+            }
             return event.entityId();
         }
 
@@ -286,6 +298,13 @@ public class ModelSubscriptionDataFetcher implements DataFetcher<Publisher<Objec
             return ResponseAssembler.stripHidden(filtered, hidden);
         }
         return filtered;
+    }
+
+    private static List<String> resolvePrimaryKeyFieldNames(ModelMetadata model) {
+        if (!model.primaryKeyFields().isEmpty()) {
+            return model.primaryKeyFields();
+        }
+        return model.hasField("id") ? List.of("id") : List.of();
     }
 
     private String resolveActiveTenantId(DataFetchingEnvironment env) {

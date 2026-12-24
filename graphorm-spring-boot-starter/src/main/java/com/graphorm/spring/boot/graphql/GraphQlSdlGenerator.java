@@ -126,14 +126,17 @@ public final class GraphQlSdlGenerator {
 
             if (model.isNotifyEnabled()) {
                 String singular = toLowerCamel(modelName);
+                boolean privatePk = hasPrivatePrimaryKey(model);
                 if (model.notifyMetadata().supports(com.graphorm.core.event.NotifyEventType.CREATE)) {
                     subscriptionFields.add(singular + "Created: " + modelName + "!" + modelAuth);
                 }
                 if (model.notifyMetadata().supports(com.graphorm.core.event.NotifyEventType.UPDATE)) {
-                    subscriptionFields.add(singular + "Updated(id: ID): " + modelName + "!" + modelAuth);
+                    String updateArgs = privatePk ? "" : "(id: ID)";
+                    subscriptionFields.add(singular + "Updated" + updateArgs + ": " + modelName + "!" + modelAuth);
                 }
-                if (model.notifyMetadata().supports(com.graphorm.core.event.NotifyEventType.DELETE)) {
-                    subscriptionFields.add(singular + "Deleted: ID!" + modelAuth);
+                if (model.notifyMetadata().supports(com.graphorm.core.event.NotifyEventType.DELETE) && !privatePk) {
+                    String deleteAuth = formatAuthDirective(resolveDeleteSubscriptionAuthRoles(model));
+                    subscriptionFields.add(singular + "Deleted: ID!" + deleteAuth);
                 }
             }
         }
@@ -214,6 +217,43 @@ public final class GraphQlSdlGenerator {
         }
 
         return sb.toString();
+    }
+
+    private static boolean hasPrivatePrimaryKey(ModelMetadata model) {
+        if (model.primaryKeyFields().isEmpty()) {
+            return model.findField("id").map(FieldMetadata::isPrivate).orElse(false);
+        }
+        for (String pk : model.primaryKeyFields()) {
+            FieldMetadata pkField = model.findField(pk).orElse(null);
+            if (pkField != null && pkField.isPrivate()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> resolveDeleteSubscriptionAuthRoles(ModelMetadata model) {
+        List<String> effective = model.hasAuthRoles() ? new ArrayList<>(model.authRoles()) : null;
+        List<String> pkNames = model.primaryKeyFields().isEmpty()
+                ? (model.hasField("id") ? List.of("id") : List.of())
+                : model.primaryKeyFields();
+        for (String pk : pkNames) {
+            FieldMetadata pkField = model.findField(pk).orElse(null);
+            if (pkField == null || !pkField.hasAuthRoles()) {
+                continue;
+            }
+            List<String> pkRoles = pkField.authRoles();
+            if (effective == null) {
+                effective = new ArrayList<>(pkRoles);
+            } else {
+                List<String> intersection = new ArrayList<>(effective);
+                intersection.retainAll(pkRoles);
+                // Prefer the narrower intersection; if disjoint, keep PK roles on SDL
+                // (runtime enforces BOTH model and PK role requirements).
+                effective = intersection.isEmpty() ? new ArrayList<>(pkRoles) : intersection;
+            }
+        }
+        return effective == null ? List.of() : effective;
     }
 
     private static FieldMetadata findRelationField(ModelMetadata model, RelationMetadata rel) {

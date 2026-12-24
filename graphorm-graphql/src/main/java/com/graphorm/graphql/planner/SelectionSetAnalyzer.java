@@ -6,6 +6,7 @@ import com.graphorm.core.metadata.ModelMetadata;
 import com.graphorm.core.metadata.ModelRegistry;
 import com.graphorm.core.metadata.RelationMetadata;
 import com.graphorm.core.metadata.ViewModelMetadata;
+import com.graphorm.core.query.OrderByClause;
 import com.graphorm.core.query.ProjectedColumn;
 import com.graphorm.core.query.SelectQuery;
 import com.graphorm.graphql.security.FieldAuthorizer;
@@ -339,6 +340,182 @@ public final class SelectionSetAnalyzer {
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Resolves a declared unique key (single or composite) whose fields are all non-relation,
+     * non-private, and authorized for the caller so keyset cursors remain deterministic without
+     * leaking {@code @private} or unauthorized {@code @auth} values.
+     *
+     * <p>Order of preference:
+     * <ol>
+     *   <li>The entity's declared primary key (single or composite), if all key fields are safe.</li>
+     *   <li>A declared single-column non-nullable unique field (via {@link FieldMetadata#isUnique()}
+     *       or a single-column entry in {@link ModelMetadata#uniqueConstraints()}).</li>
+     *   <li>A declared composite {@link ModelMetadata#uniqueConstraints()} entry where all fields
+     *       are non-nullable and safe.</li>
+     * </ol>
+     *
+     * @param entity     the target model or view metadata
+     * @param authorizer the active field authorizer (defaults to {@link FieldAuthorizer#DENY_ALL} when null)
+     * @return immutable list of tie-breaker fields, or an empty list if no safe unique key exists
+     */
+    public static List<FieldMetadata> resolveCursorTieBreakerFields(
+            EntityMetadata entity,
+            FieldAuthorizer authorizer
+    ) {
+        if (entity == null) {
+            return List.of();
+        }
+        FieldAuthorizer auth = authorizer != null ? authorizer : FieldAuthorizer.DENY_ALL;
+
+        // 1. Primary key (single or composite)
+        if (entity instanceof ModelMetadata model && !model.primaryKeyFields().isEmpty()) {
+            List<FieldMetadata> pkFields = resolveAllSafeFields(model, model.primaryKeyFields(), auth, false);
+            if (!pkFields.isEmpty()) {
+                return pkFields;
+            }
+        } else {
+            List<FieldMetadata> pkFields = new ArrayList<>();
+            boolean allSafe = true;
+            for (FieldMetadata field : entity.fields()) {
+                if (field.isPrimaryKey()) {
+                    if (!isSafeCursorField(field, auth)) {
+                        allSafe = false;
+                        break;
+                    }
+                    pkFields.add(field);
+                }
+            }
+            if (allSafe && !pkFields.isEmpty()) {
+                return List.copyOf(pkFields);
+            }
+        }
+
+        // 2. Single-column non-nullable @unique field
+        for (FieldMetadata field : entity.fields()) {
+            if (field.isUnique() && !field.isNullable() && isSafeCursorField(field, auth)) {
+                return List.of(field);
+            }
+        }
+
+        if (entity instanceof ModelMetadata model) {
+            for (List<String> constraint : model.uniqueConstraints()) {
+                if (constraint.size() == 1) {
+                    List<FieldMetadata> uniqueFields = resolveAllSafeFields(model, constraint, auth, true);
+                    if (!uniqueFields.isEmpty()) {
+                        return uniqueFields;
+                    }
+                }
+            }
+            // 3. Composite non-nullable unique constraint
+            for (List<String> constraint : model.uniqueConstraints()) {
+                if (constraint.size() > 1) {
+                    List<FieldMetadata> uniqueFields = resolveAllSafeFields(model, constraint, auth, true);
+                    if (!uniqueFields.isEmpty()) {
+                        return uniqueFields;
+                    }
+                }
+            }
+        }
+
+        return List.of();
+    }
+
+    /**
+     * Extracts the cursor value for an {@link OrderByClause} from a raw row map or normalized entity map,
+     * handling qualified column names (e.g. {@code v.item_code}) and differing {@code name}/{@code dbColumnName}.
+     */
+    public static Object resolveCursorValue(
+            Map<String, Object> row,
+            Map<String, Object> normalized,
+            EntityMetadata entity,
+            OrderByClause ob
+    ) {
+        if (ob == null) {
+            return null;
+        }
+        String col = ob.column();
+        Object val = lookupColumnValue(row, normalized, col);
+        if (val != null || containsColumnKey(row, normalized, col)) {
+            return val;
+        }
+        String unqualified = col.contains(".") ? col.substring(col.lastIndexOf('.') + 1) : col;
+        if (!unqualified.equals(col)) {
+            val = lookupColumnValue(row, normalized, unqualified);
+            if (val != null || containsColumnKey(row, normalized, unqualified)) {
+                return val;
+            }
+        }
+        if (entity != null) {
+            FieldMetadata field = findFieldByNameOrColumn(entity, unqualified).orElse(null);
+            if (field != null) {
+                if (containsColumnKey(row, normalized, field.name())) {
+                    return lookupColumnValue(row, normalized, field.name());
+                }
+                if (containsColumnKey(row, normalized, field.dbColumnName())) {
+                    return lookupColumnValue(row, normalized, field.dbColumnName());
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a field on an entity by logical field name or mapped database column name
+     * (case-insensitive fallback for {@code dbColumnName}).
+     */
+    public static Optional<FieldMetadata> findFieldByNameOrColumn(EntityMetadata entity, String nameOrColumn) {
+        if (entity == null || nameOrColumn == null || nameOrColumn.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<FieldMetadata> direct = entity.findField(nameOrColumn);
+        if (direct.isPresent()) {
+            return direct;
+        }
+        String target = nameOrColumn.trim();
+        String unqualified = target.contains(".") ? target.substring(target.lastIndexOf('.') + 1) : target;
+        return entity.fields().stream()
+                .filter(f -> unqualified.equalsIgnoreCase(f.name()) || unqualified.equalsIgnoreCase(f.dbColumnName()))
+                .findFirst();
+    }
+
+    private static List<FieldMetadata> resolveAllSafeFields(
+            EntityMetadata entity,
+            List<String> fieldNames,
+            FieldAuthorizer auth,
+            boolean requireNonNullable
+    ) {
+        List<FieldMetadata> resolved = new ArrayList<>(fieldNames.size());
+        for (String name : fieldNames) {
+            FieldMetadata field = entity.findField(name).orElse(null);
+            if (field == null || !isSafeCursorField(field, auth)) {
+                return List.of();
+            }
+            if (requireNonNullable && field.isNullable()) {
+                return List.of();
+            }
+            resolved.add(field);
+        }
+        return List.copyOf(resolved);
+    }
+
+    private static boolean isSafeCursorField(FieldMetadata field, FieldAuthorizer auth) {
+        return field != null
+                && !field.isRelation()
+                && !field.isPrivate()
+                && (!field.hasAuthRoles() || auth.isAuthorized(field.authRoles()));
+    }
+
+    private static boolean containsColumnKey(Map<String, Object> row, Map<String, Object> normalized, String key) {
+        return (row != null && row.containsKey(key)) || (normalized != null && normalized.containsKey(key));
+    }
+
+    private static Object lookupColumnValue(Map<String, Object> row, Map<String, Object> normalized, String key) {
+        if (row != null && row.containsKey(key)) {
+            return row.get(key);
+        }
+        return normalized != null ? normalized.get(key) : null;
     }
 
     /**

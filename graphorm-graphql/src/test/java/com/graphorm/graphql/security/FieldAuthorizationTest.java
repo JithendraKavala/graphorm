@@ -827,15 +827,11 @@ class FieldAuthorizationTest {
 
         executedQueries.clear();
         ExecutionResult protConn = unprivEngine.execute("query { protectedAccountsConnection { __typename edges { cursor node { __typename } } } }");
-        assertThat(protConn.getErrors()).isEmpty();
-        assertThat(executedQueries.getFirst().columns())
-                .extracting(ProjectedColumn::alias)
-                .containsExactly("_graphorm_empty");
-        assertThat(dialect.buildSelect(executedQueries.getFirst()).sql())
-                .doesNotContain("SELECT *")
-                .doesNotContain("secret_key");
+        assertThat(protConn.getErrors()).isNotEmpty();
+        assertThat(protConn.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "CURSOR_PAGINATION_UNSUPPORTED");
+        assertThat(executedQueries).isEmpty();
 
-        // 3. View with no safe scalar fields -> list, single, and connection metadata-only __typename
+        // 3. View with no safe scalar fields -> list and single metadata-only __typename succeed; connection rejected cleanly
         executedQueries.clear();
         ExecutionResult viewList = unprivEngine.execute("query { restrictedViews { __typename } }");
         assertThat(viewList.getErrors()).isEmpty();
@@ -853,10 +849,9 @@ class FieldAuthorizationTest {
 
         executedQueries.clear();
         ExecutionResult viewConn = unprivEngine.execute("query { restrictedViewsConnection { __typename edges { node { __typename } } } }");
-        assertThat(viewConn.getErrors()).isEmpty();
-        assertThat(executedQueries.getFirst().columns())
-                .extracting(ProjectedColumn::alias)
-                .containsExactly("_graphorm_empty");
+        assertThat(viewConn.getErrors()).isNotEmpty();
+        assertThat(viewConn.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "CURSOR_PAGINATION_UNSUPPORTED");
+        assertThat(executedQueries).isEmpty();
 
         // 4. DataLoader relationship loading onto target model with role-protected PK & @private field
         executedQueries.clear();
@@ -940,5 +935,335 @@ class FieldAuthorizationTest {
                 .extracting(ProjectedColumn::expression)
                 .containsExactly("id");
         assertThat((Map<?, ?>) syncNullToOne).isNotNull().isEmpty();
+    }
+
+    @Test
+    @DisplayName("PR #6 #1: Connection pagination uses declared unique safe key when PK is private, handles duplicates across pages, and rejects entities without a safe unique key")
+    @SuppressWarnings("unchecked")
+    void shouldUseDeclaredSafeUniqueTieBreakerAndRejectWhenNoneExists() {
+        ModelMetadata itemWithUnique = ModelMetadata.builder("ItemWithUnique")
+                .tableName("items_unique")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).isPrivate(true).build())
+                .addField(FieldMetadata.builder("name", String.class).build())
+                .addField(FieldMetadata.builder("itemCode", String.class).dbColumnName("item_code").unique(true).nullable(false).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ModelMetadata itemNoSafeUnique = ModelMetadata.builder("ItemNoSafeUnique")
+                .tableName("items_no_unique")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).isPrivate(true).build())
+                .addField(FieldMetadata.builder("name", String.class).build())
+                .addPrimaryKeyField("id")
+                .build();
+
+        ViewModelMetadata viewWithUnique = ViewModelMetadata.builder("ItemUniqueView")
+                .viewName("vw_items_unique")
+                .databaseBacked(true)
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).isPrivate(true).build())
+                .addField(FieldMetadata.builder("name", String.class).build())
+                .addField(FieldMetadata.builder("itemCode", String.class).dbColumnName("item_code").unique(true).nullable(false).build())
+                .build();
+
+        ViewModelMetadata viewNoSafeUnique = ViewModelMetadata.builder("ItemNoUniqueView")
+                .viewName("vw_items_no_unique")
+                .databaseBacked(true)
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).isPrivate(true).build())
+                .addField(FieldMetadata.builder("name", String.class).build())
+                .build();
+
+        ModelRegistry testRegistry = ModelRegistry.builder()
+                .addModel(itemWithUnique)
+                .addModel(itemNoSafeUnique)
+                .addViewModel(viewWithUnique)
+                .addViewModel(viewNoSafeUnique)
+                .build();
+
+        String connSdl = """
+                type PageInfo { hasNextPage: Boolean! hasPreviousPage: Boolean! startCursor: String endCursor: String }
+                type ItemWithUnique { name: String! itemCode: String! }
+                type ItemWithUniqueEdge { cursor: String! node: ItemWithUnique! }
+                type ItemWithUniqueConnection { edges: [ItemWithUniqueEdge!]! pageInfo: PageInfo! totalCount: Int }
+                type ItemNoSafeUnique { name: String! }
+                type ItemNoSafeUniqueEdge { cursor: String! node: ItemNoSafeUnique! }
+                type ItemNoSafeUniqueConnection { edges: [ItemNoSafeUniqueEdge!]! pageInfo: PageInfo! }
+                type ItemUniqueView { name: String! itemCode: String! }
+                type ItemUniqueViewEdge { cursor: String! node: ItemUniqueView! }
+                type ItemUniqueViewConnection { edges: [ItemUniqueViewEdge!]! pageInfo: PageInfo! }
+                type ItemNoUniqueView { name: String! }
+                type ItemNoUniqueViewEdge { cursor: String! node: ItemNoUniqueView! }
+                type ItemNoUniqueViewConnection { edges: [ItemNoUniqueViewEdge!]! pageInfo: PageInfo! }
+                type Query {
+                  itemWithUniquesConnection(first: Int, after: String): ItemWithUniqueConnection!
+                  itemNoSafeUniquesConnection(first: Int, after: String): ItemNoSafeUniqueConnection!
+                  itemUniqueViewsConnection(first: Int, after: String): ItemUniqueViewConnection!
+                  itemNoUniqueViewsConnection(first: Int, after: String): ItemNoUniqueViewConnection!
+                }
+                """;
+
+        // 4 rows with duplicate "name" values, distinct non-null unique item_code values
+        List<Map<String, Object>> dataset = List.of(
+                Map.of("name", "DupName", "itemCode", "CODE-01"),
+                Map.of("name", "DupName", "itemCode", "CODE-02"),
+                Map.of("name", "DupName", "itemCode", "CODE-03"),
+                Map.of("name", "Other", "itemCode", "CODE-04")
+        );
+
+        PostgreSqlDialect dialect = new PostgreSqlDialect();
+        List<SelectQuery> capturedQueries = Collections.synchronizedList(new ArrayList<>());
+        JdbcExecutor pagedExec = new JdbcExecutor(dummyDataSource, dialect) {
+            @Override
+            public List<Map<String, Object>> queryForList(SelectQuery query) {
+                capturedQueries.add(query);
+                String afterCode = extractGtStringParam(query.where());
+                List<Map<String, Object>> sorted = dataset.stream()
+                        .filter(r -> afterCode == null || ((String) r.get("itemCode")).compareTo(afterCode) > 0)
+                        .sorted(java.util.Comparator.comparing(r -> (String) r.get("itemCode")))
+                        .toList();
+                int lim = query.limit() != null ? Math.min(query.limit(), sorted.size()) : sorted.size();
+                return sorted.subList(0, lim);
+            }
+
+            @Override
+            public Optional<Map<String, Object>> queryForObject(SelectQuery query) {
+                return Optional.of(Map.of("cnt", dataset.size()));
+            }
+        };
+
+        GraphOrmGraphQlEngine engine = GraphOrmGraphQlEngine.builder()
+                .modelRegistry(testRegistry)
+                .executor(pagedExec)
+                .schema(connSdl)
+                .fieldAuthorizer(roles -> false)
+                .build();
+
+        // Paginate 2 pages of size 2 over Model with duplicate names & private PK
+        List<String> seenCodes = new ArrayList<>();
+        List<String> seenNames = new ArrayList<>();
+        String after = null;
+        for (int page = 0; page < 2; page++) {
+            String queryStr = after == null
+                    ? "query { itemWithUniquesConnection(first: 2) { totalCount edges { cursor node { name } } pageInfo { hasNextPage endCursor } } }"
+                    : "query { itemWithUniquesConnection(first: 2, after: \"" + after + "\") { totalCount edges { cursor node { name } } pageInfo { hasNextPage endCursor } } }";
+            ExecutionResult res = engine.execute(queryStr);
+            assertThat(res.getErrors()).isEmpty();
+            Map<String, Object> conn = (Map<String, Object>) ((Map<String, Object>) res.getData()).get("itemWithUniquesConnection");
+            assertThat(conn.get("totalCount")).isEqualTo(4);
+            List<Map<String, Object>> edges = (List<Map<String, Object>>) conn.get("edges");
+            assertThat(edges).hasSize(2);
+            for (Map<String, Object> edge : edges) {
+                String cursor = (String) edge.get("cursor");
+                List<Object> decoded = com.graphorm.core.pagination.CursorCodec.decode(cursor);
+                assertThat(decoded).hasSize(1);
+                seenCodes.add(String.valueOf(decoded.getFirst()));
+                Map<String, Object> node = (Map<String, Object>) edge.get("node");
+                assertThat(node).containsOnlyKeys("name"); // hidden itemCode is NOT exposed
+                seenNames.add((String) node.get("name"));
+            }
+            Map<String, Object> pageInfo = (Map<String, Object>) conn.get("pageInfo");
+            assertThat(pageInfo.get("hasNextPage")).isEqualTo(page == 0);
+            after = (String) pageInfo.get("endCursor");
+        }
+
+        assertThat(seenCodes).containsExactly("CODE-01", "CODE-02", "CODE-03", "CODE-04");
+        assertThat(seenNames).containsExactly("DupName", "DupName", "DupName", "Other");
+        String sql = dialect.buildSelect(capturedQueries.getFirst()).sql();
+        assertThat(sql).contains("ORDER BY \"item_code\" ASC");
+        assertThat(sql).doesNotContain("\"id\"");
+
+        // View with duplicate names & private PK + unique safe item_code
+        capturedQueries.clear();
+        List<String> viewSeenCodes = new ArrayList<>();
+        String viewAfter = null;
+        for (int page = 0; page < 2; page++) {
+            String queryStr = viewAfter == null
+                    ? "query { itemUniqueViewsConnection(first: 2) { edges { cursor node { name } } pageInfo { hasNextPage endCursor } } }"
+                    : "query { itemUniqueViewsConnection(first: 2, after: \"" + viewAfter + "\") { edges { cursor node { name } } pageInfo { hasNextPage endCursor } } }";
+            ExecutionResult res = engine.execute(queryStr);
+            assertThat(res.getErrors()).isEmpty();
+            Map<String, Object> conn = (Map<String, Object>) ((Map<String, Object>) res.getData()).get("itemUniqueViewsConnection");
+            List<Map<String, Object>> edges = (List<Map<String, Object>>) conn.get("edges");
+            assertThat(edges).hasSize(2);
+            for (Map<String, Object> edge : edges) {
+                List<Object> decoded = com.graphorm.core.pagination.CursorCodec.decode((String) edge.get("cursor"));
+                assertThat(decoded).hasSize(1);
+                viewSeenCodes.add(String.valueOf(decoded.getFirst()));
+                assertThat((Map<String, Object>) edge.get("node")).containsOnlyKeys("name");
+            }
+            Map<String, Object> pageInfo = (Map<String, Object>) conn.get("pageInfo");
+            assertThat(pageInfo.get("hasNextPage")).isEqualTo(page == 0);
+            viewAfter = (String) pageInfo.get("endCursor");
+        }
+        assertThat(viewSeenCodes).containsExactly("CODE-01", "CODE-02", "CODE-03", "CODE-04");
+        assertThat(dialect.buildSelect(capturedQueries.getFirst()).sql())
+                .contains("ORDER BY \"item_code\" ASC")
+                .doesNotContain("\"id\"");
+
+        // Model & View with private PK and NO safe unique key must reject cursor pagination with 0 queries
+        capturedQueries.clear();
+        ExecutionResult modelNoUniqueRes = engine.execute("query { itemNoSafeUniquesConnection(first: 2) { edges { cursor node { name } } } }");
+        assertThat(modelNoUniqueRes.getErrors()).isNotEmpty();
+        assertThat(modelNoUniqueRes.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "CURSOR_PAGINATION_UNSUPPORTED");
+        assertThat(capturedQueries).isEmpty();
+
+        ExecutionResult viewNoUniqueRes = engine.execute("query { itemNoUniqueViewsConnection(first: 2) { edges { cursor node { name } } } }");
+        assertThat(viewNoUniqueRes.getErrors()).isNotEmpty();
+        assertThat(viewNoUniqueRes.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "CURSOR_PAGINATION_UNSUPPORTED");
+        assertThat(capturedQueries).isEmpty();
+    }
+
+    private static String extractGtStringParam(com.graphorm.core.query.WherePredicate predicate) {
+        if (predicate == null) {
+            return null;
+        }
+        if (predicate instanceof com.graphorm.core.query.WherePredicate.BinaryPredicate bp
+                && bp.operator() == com.graphorm.core.query.ComparisonOperator.GREATER_THAN
+                && bp.value() != null) {
+            return String.valueOf(bp.value());
+        }
+        if (predicate instanceof com.graphorm.core.query.WherePredicate.AndPredicate ap) {
+            for (com.graphorm.core.query.WherePredicate child : ap.predicates()) {
+                String found = extractGtStringParam(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        if (predicate instanceof com.graphorm.core.query.WherePredicate.OrPredicate op) {
+            for (com.graphorm.core.query.WherePredicate child : op.predicates()) {
+                String found = extractGtStringParam(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    @Test
+    @DisplayName("PR #6 #2: Delete subscriptions and update ID filters enforce @private and @auth protection on primary key")
+    void shouldEnforcePrimaryKeyProtectionOnDeleteAndUpdateSubscriptions() throws Exception {
+        ModelMetadata privatePk = ModelMetadata.builder("SecretRecord")
+                .tableName("secret_records")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).isPrivate(true).build())
+                .addField(FieldMetadata.builder("title", String.class).build())
+                .addPrimaryKeyField("id")
+                .notifyMetadata(com.graphorm.core.metadata.NotifyMetadata.of(java.util.Set.of(
+                        com.graphorm.core.event.NotifyEventType.UPDATE,
+                        com.graphorm.core.event.NotifyEventType.DELETE
+                )))
+                .build();
+
+        ModelMetadata authPk = ModelMetadata.builder("ProtectedRecord")
+                .tableName("protected_records")
+                .addField(FieldMetadata.builder("id", Long.class).primaryKey(true).authRoles(List.of("ADMIN")).build())
+                .addField(FieldMetadata.builder("title", String.class).build())
+                .addPrimaryKeyField("id")
+                .notifyMetadata(com.graphorm.core.metadata.NotifyMetadata.of(java.util.Set.of(
+                        com.graphorm.core.event.NotifyEventType.UPDATE,
+                        com.graphorm.core.event.NotifyEventType.DELETE
+                )))
+                .build();
+
+        ModelRegistry subRegistry = ModelRegistry.builder()
+                .addModel(privatePk)
+                .addModel(authPk)
+                .build();
+
+        String subSdl = """
+                type Query { _empty: Boolean }
+                type SecretRecord { title: String! }
+                type ProtectedRecord { id: ID! title: String! }
+                type Subscription {
+                  secretRecordDeleted: ID!
+                  secretRecordUpdated(id: ID): SecretRecord!
+                  protectedRecordDeleted: ID!
+                  protectedRecordUpdated(id: ID): ProtectedRecord!
+                }
+                """;
+
+        com.graphorm.core.event.InMemoryEntityEventBroker broker = new com.graphorm.core.event.InMemoryEntityEventBroker();
+        JdbcExecutor engineExec = new JdbcExecutor(dummyDataSource, new PostgreSqlDialect()) {
+            @Override
+            public Optional<Map<String, Object>> executeSelectOne(SelectQuery query) {
+                return Optional.of(Map.of("title", "Visible"));
+            }
+        };
+        engineExec.setEventBroker(broker);
+
+        GraphOrmGraphQlEngine unprivEngine = GraphOrmGraphQlEngine.builder()
+                .modelRegistry(subRegistry)
+                .executor(engineExec)
+                .schema(subSdl)
+                .fieldAuthorizer(roles -> false)
+                .build();
+
+        GraphOrmGraphQlEngine adminEngine = GraphOrmGraphQlEngine.builder()
+                .modelRegistry(subRegistry)
+                .executor(engineExec)
+                .schema(subSdl)
+                .fieldAuthorizer(roles -> roles.contains("ADMIN"))
+                .build();
+
+        // 1. @private PK: delete subscription and update ID-filter denied even for admin
+        ExecutionResult privDelRes = unprivEngine.execute("subscription { secretRecordDeleted }");
+        assertThat(privDelRes.getErrors()).isNotEmpty();
+        assertThat(privDelRes.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        ExecutionResult privDelAdminRes = adminEngine.execute("subscription { secretRecordDeleted }");
+        assertThat(privDelAdminRes.getErrors()).isNotEmpty();
+        assertThat(privDelAdminRes.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        ExecutionResult privUpdateFilterRes = unprivEngine.execute("subscription { secretRecordUpdated(id: \"99\") { title } }");
+        assertThat(privUpdateFilterRes.getErrors()).isNotEmpty();
+        assertThat(privUpdateFilterRes.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        // 2. @auth PK: unauthorized caller denied on delete subscription and update ID-filter
+        ExecutionResult authDelDenied = unprivEngine.execute("subscription { protectedRecordDeleted }");
+        assertThat(authDelDenied.getErrors()).isNotEmpty();
+        assertThat(authDelDenied.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        ExecutionResult authUpdateFilterDenied = unprivEngine.execute("subscription { protectedRecordUpdated(id: \"99\") { title } }");
+        assertThat(authUpdateFilterDenied.getErrors()).isNotEmpty();
+        assertThat(authUpdateFilterDenied.getErrors().getFirst().getExtensions()).containsEntry("errorCode", "ACCESS_DENIED");
+
+        // 3. @auth PK: unauthorized caller CAN subscribe to updates without id filter or selecting id
+        ExecutionResult authUpdatePublicAllowed = unprivEngine.execute("subscription { protectedRecordUpdated { title } }");
+        assertThat(authUpdatePublicAllowed.getErrors()).isEmpty();
+
+        // 4. @auth PK: authorized ADMIN caller CAN subscribe to delete and receives event ID
+        ExecutionResult authDelAllowed = adminEngine.execute("subscription { protectedRecordDeleted }");
+        assertThat(authDelAllowed.getErrors()).isEmpty();
+        org.reactivestreams.Publisher<ExecutionResult> stream = authDelAllowed.getData();
+        List<ExecutionResult> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        stream.subscribe(new org.reactivestreams.Subscriber<>() {
+            @Override
+            public void onSubscribe(org.reactivestreams.Subscription s) {
+                s.request(1);
+            }
+
+            @Override
+            public void onNext(ExecutionResult item) {
+                received.add(item);
+                latch.countDown();
+            }
+
+            @Override
+            public void onError(Throwable t) {}
+
+            @Override
+            public void onComplete() {}
+        });
+        broker.publish(new com.graphorm.core.event.EntityEvent(
+                "ProtectedRecord",
+                com.graphorm.core.event.NotifyEventType.DELETE,
+                77L,
+                Map.of(),
+                null,
+                java.time.Instant.now()
+        ));
+        assertThat(latch.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(received).hasSize(1);
+        assertThat(String.valueOf(((Map<?, ?>) received.getFirst().getData()).get("protectedRecordDeleted"))).isEqualTo("77");
     }
 }
